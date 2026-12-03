@@ -1,10 +1,10 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/DotnetTidy.Cli/DotnetTidy.Cli.csproj" />
-    <Project Path="src/Tidy.Core/Tidy.Core.csproj" />
+    <Project Path="src/DotnetTidy.Core/DotnetTidy.Core.csproj" />
   </Folder>
   <Folder Name="/tests/">
-    <Project Path="tests/Tidy.Cli.Tests/Tidy.Cli.Tests.csproj" />
-    <Project Path="tests/Tidy.Core.Tests/Tidy.Core.Tests.csproj" />
+    <Project Path="tests/DotnetTidy.Cli.Tests/DotnetTidy.Cli.Tests.csproj" />
+    <Project Path="tests/DotnetTidy.Core.Tests/DotnetTidy.Core.Tests.csproj" />
   </Folder>
 </Solution>
