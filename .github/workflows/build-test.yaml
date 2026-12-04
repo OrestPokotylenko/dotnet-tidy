@@ -1,0 +1,82 @@
+name: Build and test
+
+on:
+  workflow_call:
+    inputs:
+      configuration:
+        description: Build configuration to use.
+        required: false
+        type: string
+        default: Release
+      collect-coverage:
+        description: Whether to collect and upload code coverage.
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      BUILD_CONFIGURATION: ${{ inputs.configuration }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Restore dependencies
+        uses: ./.github/actions/restore
+
+      - name: Build solution
+        run: dotnet build DotnetTidy.slnx --configuration "$BUILD_CONFIGURATION" --no-restore
+
+      - name: Run tests
+        if: ${{ ! inputs['collect-coverage'] }}
+        run: >-
+          dotnet test DotnetTidy.slnx
+          --configuration "$BUILD_CONFIGURATION"
+          --no-build
+          --minimum-expected-tests 1
+
+      - name: Run tests with coverage
+        if: ${{ inputs['collect-coverage'] }}
+        run: >-
+          dotnet test DotnetTidy.slnx
+          --configuration "$BUILD_CONFIGURATION"
+          --no-build
+          --minimum-expected-tests 1
+          --results-directory TestResults
+          --coverlet
+          --coverlet-output-format cobertura
+
+      - name: Upload coverage reports
+        if: ${{ inputs['collect-coverage'] }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.os }}
+          path: TestResults/**/coverage.cobertura*.xml
+          if-no-files-found: error
+          retention-days: 7
