@@ -1,0 +1,17 @@
+name: Restore .NET dependencies
+description: Restore the solution's dependencies in locked mode.
+
+inputs:
+  solution:
+    description: Path to the solution to restore.
+    required: false
+    default: DotnetTidy.slnx
+
+runs:
+  using: composite
+  steps:
+    - name: Restore dependencies
+      shell: bash
+      env:
+        SOLUTION_PATH: ${{ inputs.solution }}
+      run: dotnet restore "$SOLUTION_PATH" --locked-mode
