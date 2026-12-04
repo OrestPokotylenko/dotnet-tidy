@@ -1,0 +1,16 @@
+name: Setup .NET
+description: Install the repository's .NET SDK and enable NuGet package caching.
+
+runs:
+  using: composite
+  steps:
+    - name: Install .NET SDK
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        global-json-file: global.json
+        cache: true
+        cache-dependency-path: '**/packages.lock.json'
+
+    - name: Display .NET information
+      shell: bash
+      run: dotnet --info
