@@ -1,4 +1,10 @@
 <Solution>
+  <Folder Name="/Solution Items/">
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="README.md" />
+    <File Path="global.json" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/DotnetTidy.Cli/DotnetTidy.Cli.csproj" />
     <Project Path="src/DotnetTidy.Core/DotnetTidy.Core.csproj" />
