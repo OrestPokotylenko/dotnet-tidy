@@ -1,7 +1,7 @@
 using System.CommandLine;
 using DotnetTidy.Cli.Commands;
 
-namespace DotnetTidy.Cli.Tests;
+namespace DotnetTidy.Cli.Tests.Commands;
 
 public sealed class TidyCommandTests
 {

@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/App/App.csproj" />
+  <Project Path="src/VisualBasic/VisualBasic.vbproj" />
+  <Project Path="src/Library/Library.CSPROJ" />
+  <Project Path="src/FSharp/FSharp.fsproj" />
+</Solution>
