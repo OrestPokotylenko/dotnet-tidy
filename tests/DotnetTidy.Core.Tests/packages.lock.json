@@ -225,8 +225,15 @@
       "dotnettidy.core": {
         "type": "Project",
         "dependencies": {
+          "Microsoft.Build.Locator": "[1.11.2, )",
           "Microsoft.VisualStudio.SolutionPersistence": "[1.0.52, )"
         }
+      },
+      "Microsoft.Build.Locator": {
+        "type": "CentralTransitive",
+        "requested": "[1.11.2, )",
+        "resolved": "1.11.2",
+        "contentHash": "tY+/S54G29CGsbL3slVu4vqtpciwVnb3fKOmrhgzEQmu/VziFaWmD/E1e/2KH7cDucuycGSkWsSXndBs5Uawow=="
       },
       "Microsoft.VisualStudio.SolutionPersistence": {
         "type": "CentralTransitive",
