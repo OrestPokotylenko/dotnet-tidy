@@ -47,6 +47,8 @@ public sealed class ProjectEvaluatorTests : IDisposable
                 "project.assets.json"),
             framework.AssetsFilePath);
         Assert.False(framework.ManagePackageVersionsCentrally);
+        Assert.False(framework.CentralPackageTransitivePinningEnabled);
+        Assert.True(framework.CentralPackageVersionOverrideEnabled);
         Assert.Empty(framework.CentralPackageVersions);
 
         PackageReference package =
@@ -69,6 +71,9 @@ public sealed class ProjectEvaluatorTests : IDisposable
             projectReference.Path);
         Assert.Equal(projectPath, projectReference.DefiningProjectPath);
         Assert.False(projectReference.ReferenceOutputAssembly);
+        Assert.Equal("runtime; compile", projectReference.IncludeAssets);
+        Assert.Equal("contentFiles", projectReference.ExcludeAssets);
+        Assert.Equal("all", projectReference.PrivateAssets);
 
         AssemblyReference assemblyReference =
             Assert.Single(framework.AssemblyReferences);
@@ -124,6 +129,8 @@ public sealed class ProjectEvaluatorTests : IDisposable
             Assert.Single(framework.PackageReferences);
 
         Assert.True(framework.ManagePackageVersionsCentrally);
+        Assert.False(framework.CentralPackageTransitivePinningEnabled);
+        Assert.True(framework.CentralPackageVersionOverrideEnabled);
         Assert.Equal("Central.Package", package.Id);
         Assert.Null(package.Version);
         Assert.Equal("9.9.9", package.VersionOverride);
@@ -224,6 +231,8 @@ public sealed class ProjectEvaluatorTests : IDisposable
     {
         Assert.Equal(expectedFramework, framework.TargetFramework);
         Assert.True(framework.ManagePackageVersionsCentrally);
+        Assert.True(framework.CentralPackageTransitivePinningEnabled);
+        Assert.False(framework.CentralPackageVersionOverrideEnabled);
         Assert.All(
             framework.PackageReferences,
             package => Assert.Null(package.Version));

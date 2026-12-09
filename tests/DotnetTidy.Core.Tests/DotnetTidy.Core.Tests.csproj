@@ -3,10 +3,12 @@
 	<PropertyGroup>
 		<OutputType>Exe</OutputType>
 		<IsPackable>false</IsPackable>
+		<DisableMSBuildAssemblyCopyCheck>true</DisableMSBuildAssemblyCopyCheck>
 	</PropertyGroup>
 
 	<ItemGroup>
 		<PackageReference Include="coverlet.MTP" PrivateAssets="all" />
+		<PackageReference Include="NuGet.ProjectModel" />
 		<PackageReference Include="xunit.v3" />
 	</ItemGroup>
 

@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/tests/">
+    <Project Path="DotnetTidy.Cli.Tests/DotnetTidy.Cli.Tests.csproj" />
+    <Project Path="DotnetTidy.Core.Tests/DotnetTidy.Core.Tests.csproj" />
+  </Folder>
+</Solution>

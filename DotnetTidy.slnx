@@ -12,5 +12,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/DotnetTidy.Cli.Tests/DotnetTidy.Cli.Tests.csproj" />
     <Project Path="tests/DotnetTidy.Core.Tests/DotnetTidy.Core.Tests.csproj" />
+    <Project Path="tests/DotnetTidy.IntegrationTests/DotnetTidy.IntegrationTests.csproj" />
   </Folder>
 </Solution>

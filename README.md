@@ -27,6 +27,14 @@ Without `--project` or `--solution`, the tool targets the current directory.
 ```shell
 dotnet restore DotnetTidy.slnx --locked-mode
 dotnet build DotnetTidy.slnx
+
+# Unit tests only
+dotnet test tests/DotnetTidy.UnitTests.slnx
+
+# Integration tests only
+dotnet test tests/DotnetTidy.IntegrationTests/DotnetTidy.IntegrationTests.csproj
+
+# All tests
 dotnet test DotnetTidy.slnx
 ```
 
