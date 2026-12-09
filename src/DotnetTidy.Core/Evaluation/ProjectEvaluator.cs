@@ -87,6 +87,10 @@ internal static class ProjectEvaluator
             AssetsFilePath: project.GetPropertyValue("ProjectAssetsFile"),
             ManagePackageVersionsCentrally: IsTrue(
                 project.GetPropertyValue("ManagePackageVersionsCentrally")),
+            CentralPackageTransitivePinningEnabled: IsTrue(
+                project.GetPropertyValue("CentralPackageTransitivePinningEnabled")),
+            CentralPackageVersionOverrideEnabled: !string.Equals(
+                project.GetPropertyValue("CentralPackageVersionOverrideEnabled"), "false", StringComparison.OrdinalIgnoreCase),
             PackageReferences: GetPackageReferences(project),
             ProjectReferences: GetProjectReferences(project),
             AssemblyReferences: GetAssemblyReferences(project),
@@ -109,17 +113,19 @@ internal static class ProjectEvaluator
                     item.GetMetadataValue("IsImplicitlyDefined"))))];
     }
 
-    private static ProjectReference[] GetProjectReferences(
-    Project project)
+    private static ProjectReference[] GetProjectReferences(Project project)
     {
         return [.. project.GetItems("ProjectReference")
-            .Select(item => new ProjectReference(
-                Path: item.GetMetadataValue("FullPath"),
-                DefiningProjectPath: item.GetMetadataValue("DefiningProjectFullPath"),
-                ReferenceOutputAssembly: !string.Equals(
-                    item.GetMetadataValue("ReferenceOutputAssembly"),
-                    "false",
-                    StringComparison.OrdinalIgnoreCase)))];
+        .Select(item => new ProjectReference(
+            Path: item.GetMetadataValue("FullPath"),
+            DefiningProjectPath: item.GetMetadataValue("DefiningProjectFullPath"),
+            ReferenceOutputAssembly: !string.Equals(
+                item.GetMetadataValue("ReferenceOutputAssembly"),
+                "false",
+                StringComparison.OrdinalIgnoreCase),
+            IncludeAssets: GetOptionalMetadata(item, "IncludeAssets"),
+            ExcludeAssets: GetOptionalMetadata(item, "ExcludeAssets"),
+            PrivateAssets: GetOptionalMetadata(item, "PrivateAssets")))];
     }
 
     private static AssemblyReference[] GetAssemblyReferences(

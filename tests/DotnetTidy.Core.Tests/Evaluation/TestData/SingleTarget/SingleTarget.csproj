@@ -10,7 +10,10 @@
                       IncludeAssets="runtime; build"
                       ExcludeAssets="compile" />
     <ProjectReference Include="..\Referenced\Referenced.csproj"
-                      ReferenceOutputAssembly="false" />
+                      ReferenceOutputAssembly="false"
+                      IncludeAssets="runtime; compile"
+                      ExcludeAssets="contentFiles"
+                      PrivateAssets="all" />
     <Reference Include="Example.Assembly">
       <HintPath>lib/Example.Assembly.dll</HintPath>
     </Reference>

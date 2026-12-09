@@ -6,6 +6,8 @@ internal sealed record EvaluatedTargetFramework(
     string Platform,
     string AssetsFilePath,
     bool ManagePackageVersionsCentrally,
+    bool CentralPackageTransitivePinningEnabled,
+    bool CentralPackageVersionOverrideEnabled,
     IReadOnlyList<PackageReference> PackageReferences,
     IReadOnlyList<ProjectReference> ProjectReferences,
     IReadOnlyList<AssemblyReference> AssemblyReferences,
