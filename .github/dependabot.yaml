@@ -6,6 +6,16 @@ updates:
     target-branch: develop
     schedule:
       interval: weekly
+
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+
+      - dependency-name: "Microsoft.Build"
+        versions:
+          - ">= 18.12.0"
+
     groups:
       nuget-minor-and-patch:
         applies-to: version-updates
@@ -20,6 +30,7 @@ updates:
     target-branch: develop
     schedule:
       interval: weekly
+
     groups:
       actions-minor-and-patch:
         applies-to: version-updates
