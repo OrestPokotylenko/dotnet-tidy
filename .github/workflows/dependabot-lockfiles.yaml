@@ -1,0 +1,67 @@
+name: Dependabot Lock Files
+
+on:
+  pull_request:
+    branches:
+      - develop
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-lockfiles-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  regenerate:
+    name: Regenerate lock files
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'dependabot/nuget/')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Regenerate lock files
+        run: dotnet restore DotnetTidy.slnx --force-evaluate
+
+      - name: Verify locked restore
+        uses: ./.github/actions/restore
+
+      - name: Generate lock file patch
+        id: lockfiles
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PATCH="${RUNNER_TEMP}/lockfiles.patch"
+
+          git diff --binary HEAD -- '**/packages.lock.json' > "$PATCH"
+
+          if [[ -s "$PATCH" ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload lock file patch
+        if: steps.lockfiles.outputs.changed == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: lockfiles
+          path: ${{ runner.temp }}/lockfiles.patch
+          retention-days: 1
+          if-no-files-found: error

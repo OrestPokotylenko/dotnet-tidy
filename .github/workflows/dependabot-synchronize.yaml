@@ -1,0 +1,272 @@
+name: Dependabot Synchronize Lock Files
+
+on:
+  workflow_run:
+    workflows:
+      - Dependabot Lock Files
+    types:
+      - completed
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: dependabot-sync-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  synchronize:
+    name: Synchronize lock files
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/nuget/')
+    runs-on: ubuntu-latest
+
+    environment: dependency-automation
+
+    steps:
+      - name: Verify originating workflow and pull request
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_REF: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          RUN=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}")
+
+          WORKFLOW_ID=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/dependabot-lockfiles.yaml" \
+            --jq '.id')
+
+          jq -e \
+            --argjson workflow_id "$WORKFLOW_ID" \
+            --arg sha "$HEAD_SHA" \
+            --arg branch "$HEAD_REF" \
+            --arg repository "$GITHUB_REPOSITORY" \
+            '
+              .workflow_id == $workflow_id and
+              .event == "pull_request" and
+              .conclusion == "success" and
+              .head_sha == $sha and
+              .head_branch == $branch and
+              .head_repository.full_name == $repository
+            ' <<< "$RUN" > /dev/null
+
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+
+          PRS=$(gh api --method GET \
+            "repos/${GITHUB_REPOSITORY}/pulls" \
+            -f state=open \
+            -f base=develop \
+            -f head="${OWNER}:${HEAD_REF}")
+
+          PR=$(jq -ce \
+            --arg sha "$HEAD_SHA" \
+            --arg branch "$HEAD_REF" \
+            --arg repository "$GITHUB_REPOSITORY" \
+            '
+              [
+                .[] | select(
+                  .user.login == "dependabot[bot]" and
+                  .head.sha == $sha and
+                  .head.ref == $branch and
+                  .head.repo.full_name == $repository and
+                  .base.ref == "develop" and
+                  .base.repo.full_name == $repository
+                )
+              ]
+              | select(length == 1)
+              | .[0]
+            ' <<< "$PRS")
+
+          PR_NUMBER=$(jq -r '.number' <<< "$PR")
+
+          echo "pr-number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+
+          echo "Verified Dependabot PR #${PR_NUMBER}"
+
+      - name: Check lock file artifact
+        id: artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+
+          ARTIFACTS=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts")
+
+          MATCHES=$(jq -c '
+            [
+              .artifacts[] | select(
+                .name == "lockfiles" and
+                .expired == false
+              )
+            ]
+          ' <<< "$ARTIFACTS")
+
+          COUNT=$(jq 'length' <<< "$MATCHES")
+
+          if [[ "$COUNT" == "0" ]]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "No lock file changes required."
+            exit 0
+          fi
+
+          if [[ "$COUNT" != "1" ]]; then
+            echo "::error::Unexpected number of lock file artifacts."
+            exit 1
+          fi
+
+          SIZE=$(jq -r '.[0].size_in_bytes' <<< "$MATCHES")
+
+          if (( SIZE > 10485760 )); then
+            echo "::error::Lock file artifact exceeds size limit."
+            exit 1
+          fi
+
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout verified commit
+        if: steps.artifact.outputs.exists == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Download lock file patch
+        if: steps.artifact.outputs.exists == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: lockfiles
+          path: ${{ runner.temp }}/lockfiles
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Apply and validate lock file patch
+        if: steps.artifact.outputs.exists == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PATCH="${RUNNER_TEMP}/lockfiles/lockfiles.patch"
+
+          if [[ ! -f "$PATCH" || -L "$PATCH" ]]; then
+            echo "::error::Invalid lock file patch."
+            exit 1
+          fi
+
+          if (( $(stat -c '%s' "$PATCH") > 10485760 )); then
+            echo "::error::Lock file patch exceeds size limit."
+            exit 1
+          fi
+
+          git apply --cached --check "$PATCH"
+          git apply --cached "$PATCH"
+
+          if git diff --cached --quiet; then
+            echo "::error::Expected lock file changes but found none."
+            exit 1
+          fi
+
+          while IFS= read -r -d '' file; do
+            if [[ "$file" != */packages.lock.json && "$file" != packages.lock.json ]]; then
+              echo "::error::Unexpected modified file: $file"
+              exit 1
+            fi
+
+            if ! git cat-file -e "HEAD:$file"; then
+              echo "::error::Unexpected new file: $file"
+              exit 1
+            fi
+
+            original_mode=$(git ls-tree HEAD -- "$file" | awk '{print $1}')
+            staged_mode=$(git ls-files --stage -- "$file" | awk '{print $1}')
+
+            if [[ "$original_mode" != "100644" || "$staged_mode" != "100644" ]]; then
+              echo "::error::Unexpected file mode or deletion: $file"
+              exit 1
+            fi
+
+            git show ":$file" | jq -e -s '
+              length == 1 and
+              (.[0] |
+                type == "object" and
+                (.version | type == "number") and
+                (.dependencies | type == "object")
+              )
+            ' > /dev/null
+
+          done < <(git diff --cached --name-only --no-renames -z)
+
+      - name: Verify pull request is still current
+        if: steps.artifact.outputs.exists == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.verify.outputs.pr-number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REF: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+
+          gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" |
+            jq -e \
+              --arg sha "$HEAD_SHA" \
+              --arg branch "$HEAD_REF" \
+              --arg repository "$GITHUB_REPOSITORY" \
+              '
+                .state == "open" and
+                .user.login == "dependabot[bot]" and
+                .head.sha == $sha and
+                .head.ref == $branch and
+                .head.repo.full_name == $repository and
+                .base.ref == "develop"
+              ' > /dev/null
+
+      - name: Generate GitHub App token
+        if: steps.artifact.outputs.exists == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.LOCKFILE_APP_ID }}
+          private-key: ${{ secrets.LOCKFILE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Commit and push lock files
+        if: steps.artifact.outputs.exists == 'true'
+        shell: bash
+        env:
+          HEAD_REF: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "dotnet-tidy-automation[bot]"
+          git config user.email "dotnet-tidy-automation[bot]@users.noreply.github.com"
+
+          TREE=$(git write-tree)
+
+          COMMIT=$(git commit-tree "$TREE" \
+            -p "$HEAD_SHA" \
+            -m "fix(deps): synchronize dependency lock files")
+
+          AUTH=$(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w 0)
+          echo "::add-mask::$AUTH"
+
+          git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${AUTH}" \
+            -c core.hooksPath=/dev/null \
+            push \
+            --force-with-lease="refs/heads/${HEAD_REF}:${HEAD_SHA}" \
+            origin "${COMMIT}:refs/heads/${HEAD_REF}"

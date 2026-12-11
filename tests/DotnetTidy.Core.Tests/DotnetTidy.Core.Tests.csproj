@@ -3,15 +3,32 @@
 	<PropertyGroup>
 		<OutputType>Exe</OutputType>
 		<IsPackable>false</IsPackable>
+		<DisableMSBuildAssemblyCopyCheck>true</DisableMSBuildAssemblyCopyCheck>
 	</PropertyGroup>
 
 	<ItemGroup>
 		<PackageReference Include="coverlet.MTP" PrivateAssets="all" />
+		<PackageReference Include="NuGet.ProjectModel" />
 		<PackageReference Include="xunit.v3" />
 	</ItemGroup>
 
 	<ItemGroup>
+		<ProjectReference Include="..\..\src\DotnetTidy.Core\DotnetTidy.Core.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<Using Include="Xunit" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<None Remove="Discovery\TestData\**\*" />
+		<None Include="Discovery\TestData\**\*"
+		      CopyToOutputDirectory="PreserveNewest"
+		      TargetPath="Discovery\TestData\%(RecursiveDir)%(Filename)%(Extension)" />
+		<None Remove="Evaluation\TestData\**\*" />
+		<None Include="Evaluation\TestData\**\*"
+		      CopyToOutputDirectory="PreserveNewest"
+		      TargetPath="Evaluation\TestData\%(RecursiveDir)%(Filename)%(Extension)" />
 	</ItemGroup>
 
 </Project>

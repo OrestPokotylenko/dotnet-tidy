@@ -2,6 +2,32 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>dotnet-tidy</ToolCommandName>
+    <PackageId>DotnetTidy</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>Orest Pokotylenko</Authors>
+    <Description>A safety-first dependency hygiene tool for .NET.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/OrestPokotylenko/dotnet-tidy</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/OrestPokotylenko/dotnet-tidy.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>dotnet;tool;dependencies;tidy</PackageTags>
+    <IsPackable>true</IsPackable>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.CommandLine" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DotnetTidy.Core\DotnetTidy.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <InternalsVisibleTo Include="DotnetTidy.Cli.Tests" />
+  </ItemGroup>
 
 </Project>

@@ -1,0 +1,14 @@
+namespace DotnetTidy.Core.Domain.Evaluation;
+
+internal sealed record EvaluatedTargetFramework(
+    string TargetFramework,
+    string Configuration,
+    string Platform,
+    string AssetsFilePath,
+    bool ManagePackageVersionsCentrally,
+    bool CentralPackageTransitivePinningEnabled,
+    bool CentralPackageVersionOverrideEnabled,
+    IReadOnlyList<PackageReference> PackageReferences,
+    IReadOnlyList<ProjectReference> ProjectReferences,
+    IReadOnlyList<AssemblyReference> AssemblyReferences,
+    IReadOnlyList<CentralPackageVersion> CentralPackageVersions);

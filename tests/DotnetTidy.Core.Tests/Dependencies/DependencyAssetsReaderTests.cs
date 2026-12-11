@@ -1,0 +1,109 @@
+using DotnetTidy.Core.Dependencies;
+using DotnetTidy.Core.Domain.Dependencies;
+using DotnetTidy.Core.Tests.Evaluation;
+using NuGet.ProjectModel;
+
+namespace DotnetTidy.Core.Tests.Dependencies;
+
+[Collection(MSBuildEvaluationCollectionDefinition.Name)]
+public sealed class DependencyAssetsReaderTests
+{
+    [Fact]
+    public void Read_WithAllAssetKinds_ClassifiesAssetsAndSkipsPlaceholders()
+    {
+        var target = new LockFileTargetLibrary
+        {
+            CompileTimeAssemblies =
+            [
+                new LockFileItem("ref/net10.0/Example.dll"),
+                new LockFileItem("ref/net10.0/_._")
+            ],
+            RuntimeAssemblies =
+            [
+                new LockFileItem("lib/net10.0/Example.dll")
+            ],
+            NativeLibraries =
+            [
+                new LockFileItem("runtimes/win-x64/native/example.dll")
+            ],
+            Build =
+            [
+                new LockFileItem("build/Example.props"),
+                new LockFileItem("buildTransitive/Example.targets"),
+                new LockFileItem("build/_._")
+            ],
+            BuildMultiTargeting =
+            [
+                new LockFileItem("buildMultiTargeting/Example.targets")
+            ],
+            ContentFiles =
+            [
+                new LockFileContentFile("contentFiles/any/any/settings.json")
+            ],
+            RuntimeTargets =
+            [
+                new LockFileRuntimeTarget(
+                    "runtimes/win-x64/lib/net10.0/Example.dll",
+                    "win-x64",
+                    "runtime")
+            ],
+            ResourceAssemblies =
+            [
+                new LockFileItem("lib/net10.0/fr/Example.resources.dll")
+            ],
+            ToolsAssemblies =
+            [
+                new LockFileItem("tools/net10.0/Example.Tool.dll")
+            ]
+        };
+
+        var library = new LockFileLibrary
+        {
+            Files =
+            [
+                "analyzers/dotnet/cs/Example.Analyzer.dll",
+                "ANALYZERS/dotnet/cs/Upper.Analyzer.DLL",
+                "analyzers/readme.txt",
+                "lib/net10.0/Not.Analyzer.dll"
+            ]
+        };
+
+        DependencyAssets assets =
+            DependencyAssetsReader.Read(target, library);
+
+        Assert.Equal(["ref/net10.0/Example.dll"], assets.Compile);
+        Assert.Equal(["lib/net10.0/Example.dll"], assets.Runtime);
+        Assert.Equal(
+            ["runtimes/win-x64/native/example.dll"],
+            assets.Native);
+        Assert.Equal(["build/Example.props"], assets.Build);
+        Assert.Equal(
+            ["buildTransitive/Example.targets"],
+            assets.BuildTransitive);
+        Assert.Equal(
+            ["buildMultiTargeting/Example.targets"],
+            assets.BuildMultiTargeting);
+        Assert.Equal(
+            [
+                "analyzers/dotnet/cs/Example.Analyzer.dll",
+                "ANALYZERS/dotnet/cs/Upper.Analyzer.DLL"
+            ],
+            assets.Analyzers);
+        Assert.Single(assets.ContentFiles);
+        Assert.Single(assets.RuntimeTargets);
+        Assert.Single(assets.Resources);
+        Assert.Single(assets.Tools);
+        Assert.True(assets.HasLibraryInventory);
+    }
+
+    [Fact]
+    public void Read_WithoutLibraryInventory_ReturnsNoAnalyzers()
+    {
+        DependencyAssets assets = DependencyAssetsReader.Read(
+            new LockFileTargetLibrary(),
+            library: null);
+
+        Assert.Empty(assets.Analyzers);
+        Assert.False(assets.HasLibraryInventory);
+    }
+}
