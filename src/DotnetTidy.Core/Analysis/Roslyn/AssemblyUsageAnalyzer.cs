@@ -1,0 +1,398 @@
+using DotnetTidy.Core.Domain.Analysis;
+using DotnetTidy.Core.Domain.Evaluation;
+using DotnetTidy.Core.Evaluation;
+using Microsoft.CodeAnalysis;
+
+namespace DotnetTidy.Core.Analysis.Roslyn;
+
+internal static class AssemblyUsageAnalyzer
+{
+    public static async Task<ProjectUsageAnalysis> AnalyzeAsync(
+        EvaluatedProject evaluatedProject,
+        CancellationToken ct = default)
+    {
+        MSBuildInitializer.EnsureInitialized();
+
+        var frameworks = new FrameworkUsageAnalysis[
+            evaluatedProject.TargetFrameworks.Count];
+
+        for (int i = 0; i < evaluatedProject.TargetFrameworks.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            frameworks[i] = await AnalyzeFrameworkAsync(
+                evaluatedProject.Path,
+                evaluatedProject.TargetFrameworks[i],
+                ct).ConfigureAwait(false);
+        }
+
+        return new ProjectUsageAnalysis(
+            evaluatedProject.Path,
+            frameworks);
+    }
+
+    private static async Task<FrameworkUsageAnalysis> AnalyzeFrameworkAsync(
+        string projectPath,
+        EvaluatedTargetFramework framework,
+        CancellationToken ct)
+    {
+        using RoslynProjectLoadResult loadResult =
+            await RoslynProjectLoader.LoadAsync(
+                projectPath,
+                framework,
+                ct).ConfigureAwait(false);
+
+        Project? loadedProject = loadResult.Project;
+
+        if (loadedProject is null)
+        {
+            return CreateResult(
+                framework,
+                AnalysisStatus.Failed,
+                assemblies: [],
+                loadResult.GetDiagnostics());
+        }
+
+        Compilation? compilation;
+
+        try
+        {
+            compilation = await loadedProject.GetCompilationAsync(
+                ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            List<AnalysisDiagnostic> diagnostics =
+                [.. loadResult.GetDiagnostics(), CreateExceptionDiagnostic(exception)];
+
+            return CreateResult(
+                framework,
+                AnalysisStatus.Failed,
+                assemblies: [],
+                diagnostics);
+        }
+
+        if (compilation is null)
+        {
+            List<AnalysisDiagnostic> diagnostics =
+            [
+                .. loadResult.GetDiagnostics(),
+                new AnalysisDiagnostic(
+                    Source: "Roslyn",
+                    Id: null,
+                    Severity: AnalysisDiagnosticSeverity.Error,
+                    Message: "Roslyn did not produce a compilation.")
+            ];
+
+            return CreateResult(
+                framework,
+                AnalysisStatus.Failed,
+                assemblies: [],
+                diagnostics);
+        }
+
+        try
+        {
+            return await AnalyzeCompilationAsync(
+                framework,
+                loadResult,
+                loadedProject,
+                compilation,
+                ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            List<AnalysisDiagnostic> diagnostics =
+                [.. loadResult.GetDiagnostics(), CreateExceptionDiagnostic(exception)];
+
+            return CreateResult(
+                framework,
+                AnalysisStatus.Incomplete,
+                assemblies: [],
+                diagnostics);
+        }
+    }
+
+    private static async Task<FrameworkUsageAnalysis> AnalyzeCompilationAsync(
+        EvaluatedTargetFramework framework,
+        RoslynProjectLoadResult loadResult,
+        Project project,
+        Compilation compilation,
+        CancellationToken ct)
+    {
+        List<AnalysisDiagnostic> diagnostics = [];
+
+        (Dictionary<string, string> referencedProjectPaths,
+            bool hasUnresolvedProjectReferences) =
+            await GetReferencedProjectPathsAsync(
+                project,
+                diagnostics,
+                ct).ConfigureAwait(false);
+
+        diagnostics.AddRange(loadResult.GetDiagnostics());
+
+        return AnalyzeCompilation(
+            framework,
+            compilation,
+            referencedProjectPaths,
+            hasUnresolvedProjectReferences,
+            diagnostics,
+            ct);
+    }
+
+    internal static FrameworkUsageAnalysis AnalyzeCompilation(
+        EvaluatedTargetFramework framework,
+        Compilation compilation,
+        Dictionary<string, string> referencedProjectPaths,
+        bool hasUnresolvedProjectReferences,
+        IReadOnlyList<AnalysisDiagnostic> knownDiagnostics,
+        CancellationToken ct = default)
+    {
+        List<AnalysisDiagnostic> diagnostics = [.. knownDiagnostics];
+
+        IEnumerable<Diagnostic> compilationDiagnostics =
+            compilation.GetDiagnostics(ct)
+                .Where(diagnostic =>
+                    diagnostic.Severity is
+                        DiagnosticSeverity.Warning or
+                        DiagnosticSeverity.Error);
+
+        diagnostics.AddRange(compilationDiagnostics.Select(
+            ConvertCompilationDiagnostic));
+
+        bool hasCompilationErrors = diagnostics.Any(diagnostic =>
+            diagnostic.Source == "Compiler" &&
+            diagnostic.Severity == AnalysisDiagnosticSeverity.Error);
+
+        bool hasUnresolvedReferences = false;
+        var references = new List<ReferenceEvidence>();
+
+        foreach (MetadataReference reference in compilation.References)
+        {
+            if (reference.Properties.Kind != MetadataImageKind.Assembly)
+            {
+                continue;
+            }
+
+            IAssemblySymbol? assembly =
+                compilation.GetAssemblyOrModuleSymbol(reference)
+                    as IAssemblySymbol;
+
+            if (assembly is null)
+            {
+                hasUnresolvedReferences = true;
+                diagnostics.Add(new AnalysisDiagnostic(
+                    Source: "Roslyn",
+                    Id: null,
+                    Severity: AnalysisDiagnosticSeverity.Error,
+                    Message: $"Assembly reference '{reference.Display}' could not be resolved."));
+                continue;
+            }
+
+            string identity = assembly.Identity.ToString();
+            referencedProjectPaths.TryGetValue(
+                identity,
+                out string? referencedProjectPath);
+
+            references.Add(new ReferenceEvidence(
+                Reference: reference,
+                Identity: identity,
+                Name: assembly.Identity.Name,
+                Version: assembly.Identity.Version?.ToString(),
+                Path: GetReferencePath(reference),
+                ReferencedProjectPath: referencedProjectPath));
+        }
+
+        bool hasWorkspaceDiagnostics = diagnostics.Any(diagnostic =>
+            diagnostic.Source == "MSBuildWorkspace");
+        bool isAuthoritative =
+            !hasCompilationErrors &&
+            !hasWorkspaceDiagnostics &&
+            !hasUnresolvedReferences &&
+            !hasUnresolvedProjectReferences;
+
+        HashSet<MetadataReference> usedReferences = [];
+
+        if (!hasCompilationErrors)
+        {
+            try
+            {
+                usedReferences.UnionWith(
+                    compilation.GetUsedAssemblyReferences(ct));
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                isAuthoritative = false;
+                diagnostics.Add(CreateExceptionDiagnostic(exception));
+            }
+        }
+
+        // Negative usage is only evidence when the entire framework analysis
+        // remained authoritative. Incomplete results retain positives only.
+        AssemblyUsage[] assemblies = [.. references
+            .Select(reference => new AssemblyUsage(
+                reference.Identity,
+                reference.Name,
+                reference.Version,
+                reference.Path,
+                reference.ReferencedProjectPath,
+                usedReferences.Contains(reference.Reference)
+                    ? true
+                    : isAuthoritative
+                        ? false
+                        : null))
+            .OrderBy(assembly => assembly.Identity, StringComparer.Ordinal)
+            .ThenBy(assembly => assembly.Path, StringComparer.Ordinal)];
+
+        return CreateResult(
+            framework,
+            isAuthoritative
+                ? AnalysisStatus.Success
+                : AnalysisStatus.Incomplete,
+            assemblies,
+            diagnostics);
+    }
+
+    private static async Task<(Dictionary<string, string> Paths, bool Incomplete)>
+        GetReferencedProjectPathsAsync(
+            Project project,
+            List<AnalysisDiagnostic> diagnostics,
+            CancellationToken ct)
+    {
+        var paths = new Dictionary<string, string>(StringComparer.Ordinal);
+        bool incomplete = false;
+
+        foreach (Microsoft.CodeAnalysis.ProjectReference reference
+                 in project.ProjectReferences)
+        {
+            Project? referencedProject =
+                project.Solution.GetProject(reference.ProjectId);
+
+            if (referencedProject?.FilePath is null)
+            {
+                incomplete = true;
+                diagnostics.Add(new AnalysisDiagnostic(
+                    Source: "Roslyn",
+                    Id: null,
+                    Severity: AnalysisDiagnosticSeverity.Error,
+                    Message: $"Referenced project '{reference.ProjectId}' could not be resolved."));
+                continue;
+            }
+
+            Compilation? compilation;
+
+            try
+            {
+                compilation = await referencedProject.GetCompilationAsync(
+                    ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                incomplete = true;
+                diagnostics.Add(CreateExceptionDiagnostic(exception));
+                continue;
+            }
+
+            if (compilation is null)
+            {
+                incomplete = true;
+                diagnostics.Add(new AnalysisDiagnostic(
+                    Source: "Roslyn",
+                    Id: null,
+                    Severity: AnalysisDiagnosticSeverity.Error,
+                    Message: $"Roslyn did not produce a compilation for referenced project '{referencedProject.FilePath}'."));
+                continue;
+            }
+
+            string identity = compilation.Assembly.Identity.ToString();
+
+            if (!paths.TryAdd(identity, referencedProject.FilePath))
+            {
+                incomplete = true;
+                diagnostics.Add(new AnalysisDiagnostic(
+                    Source: "Roslyn",
+                    Id: null,
+                    Severity: AnalysisDiagnosticSeverity.Error,
+                    Message: $"Multiple project references produced assembly identity '{identity}'."));
+            }
+        }
+
+        return (paths, incomplete);
+    }
+
+    private static string? GetReferencePath(MetadataReference reference)
+    {
+        return reference is PortableExecutableReference portableReference &&
+               portableReference.FilePath is not null
+            ? Path.GetFullPath(portableReference.FilePath)
+            : null;
+    }
+
+    private static FrameworkUsageAnalysis CreateResult(
+        EvaluatedTargetFramework framework,
+        AnalysisStatus status,
+        IReadOnlyList<AssemblyUsage> assemblies,
+        IEnumerable<AnalysisDiagnostic> diagnostics)
+    {
+        AnalysisDiagnostic[] orderedDiagnostics = [.. diagnostics
+            .Distinct()
+            .OrderBy(diagnostic => diagnostic.Severity)
+            .ThenBy(diagnostic => diagnostic.Source, StringComparer.Ordinal)
+            .ThenBy(diagnostic => diagnostic.Id, StringComparer.Ordinal)
+            .ThenBy(diagnostic => diagnostic.Message, StringComparer.Ordinal)];
+
+        return new FrameworkUsageAnalysis(
+            framework.TargetFramework,
+            framework.Configuration,
+            framework.Platform,
+            status,
+            assemblies,
+            orderedDiagnostics);
+    }
+
+    private static AnalysisDiagnostic ConvertCompilationDiagnostic(
+        Diagnostic diagnostic)
+    {
+        return new AnalysisDiagnostic(
+            Source: "Compiler",
+            Id: diagnostic.Id,
+            Severity: diagnostic.Severity == DiagnosticSeverity.Error
+                ? AnalysisDiagnosticSeverity.Error
+                : AnalysisDiagnosticSeverity.Warning,
+            Message: diagnostic.ToString());
+    }
+
+    private static AnalysisDiagnostic CreateExceptionDiagnostic(
+        Exception exception)
+    {
+        return new AnalysisDiagnostic(
+            Source: "Roslyn",
+            Id: null,
+            Severity: AnalysisDiagnosticSeverity.Error,
+            Message: exception.Message);
+    }
+
+    private sealed record ReferenceEvidence(
+        MetadataReference Reference,
+        string Identity,
+        string Name,
+        string? Version,
+        string? Path,
+        string? ReferencedProjectPath);
+}
