@@ -32,4 +32,13 @@ public static class MSBuildInitializer
 
         MSBuildLocator.RegisterInstance(instance);
     }
+
+    internal static void EnsureInitialized()
+    {
+        if (!MSBuildLocator.IsRegistered)
+        {
+            throw new InvalidOperationException(
+                "MSBuild must be initialized before project analysis.");
+        }
+    }
 }

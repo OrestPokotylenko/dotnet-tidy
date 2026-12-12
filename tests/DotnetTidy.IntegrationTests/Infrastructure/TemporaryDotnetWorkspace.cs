@@ -66,7 +66,7 @@ internal sealed class TemporaryDotnetWorkspace : IDisposable
 
     public async Task CreatePackageAsync(
         TemporaryProject packageProject,
-        CancellationToken cancellationToken = default)
+        CancellationToken ct = default)
     {
         DotnetCommandResult restore = await DotnetCommand.RunAsync(
             RootPath,
@@ -80,7 +80,7 @@ internal sealed class TemporaryDotnetWorkspace : IDisposable
                 "--no-cache"
             ],
             EnvironmentVariables,
-            cancellationToken);
+            ct);
 
         restore.EnsureSuccess();
 
@@ -96,14 +96,14 @@ internal sealed class TemporaryDotnetWorkspace : IDisposable
                 FeedPath
             ],
             EnvironmentVariables,
-            cancellationToken);
+            ct);
 
         pack.EnsureSuccess();
     }
 
     public Task<DotnetCommandResult> RestoreAsync(
         TemporaryProject project,
-        CancellationToken cancellationToken = default)
+        CancellationToken ct = default)
     {
         return DotnetCommand.RunAsync(
             RootPath,
@@ -118,7 +118,24 @@ internal sealed class TemporaryDotnetWorkspace : IDisposable
                 "--force-evaluate"
             ],
             EnvironmentVariables,
-            cancellationToken);
+            ct);
+    }
+
+    public Task<DotnetCommandResult> BuildAsync(
+        TemporaryProject project,
+        CancellationToken ct = default)
+    {
+        return DotnetCommand.RunAsync(
+            RootPath,
+            [
+                "build",
+                project.ProjectPath,
+                "--configuration",
+                "Release",
+                "--no-restore"
+            ],
+            EnvironmentVariables,
+            ct);
     }
 
     public void Dispose()

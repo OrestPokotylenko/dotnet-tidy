@@ -27,7 +27,7 @@ internal static class DotnetCommand
         string workingDirectory,
         IEnumerable<string> arguments,
         IReadOnlyDictionary<string, string> environment,
-        CancellationToken cancellationToken = default)
+        CancellationToken ct = default)
     {
         ProcessStartInfo startInfo = new("dotnet")
         {
@@ -50,7 +50,7 @@ internal static class DotnetCommand
 
         using Process process = new() { StartInfo = startInfo };
         using CancellationTokenSource timeout =
-            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         timeout.CancelAfter(_defaultTimeout);
 
@@ -68,7 +68,7 @@ internal static class DotnetCommand
         {
             await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             TryKillProcessTree(process);
             throw new TimeoutException(
