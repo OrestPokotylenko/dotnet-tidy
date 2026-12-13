@@ -25,6 +25,12 @@ internal static class RoslynProjectLoader
                 ["Platform"] = framework.Platform
             };
 
+            if (framework.RuntimeIdentifier is not null)
+            {
+                globalProperties["RuntimeIdentifier"] =
+                    framework.RuntimeIdentifier;
+            }
+
             workspace = MSBuildWorkspace.Create(globalProperties);
             workspace.RegisterWorkspaceFailedHandler(args =>
                 diagnostics.Enqueue(ConvertDiagnostic(args.Diagnostic)));

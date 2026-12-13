@@ -82,6 +82,7 @@ internal static class DependencyTestData
             TargetFramework: Framework,
             Configuration: "Debug",
             Platform: "AnyCPU",
+            RuntimeIdentifier: null,
             AssetsFilePath: Path.Combine(
                 Path.GetDirectoryName(rootProjectPath)!,
                 "obj",
@@ -315,6 +316,7 @@ internal static class DependencyTestData
                     Name = DirectPackage,
                     Version = NuGetVersion.Parse("1.0.0"),
                     Type = "package",
+                    Path = "direct.package/1.0.0",
                     Files =
                     [
                         "lib/net10.0/Direct.Package.dll",
@@ -325,7 +327,8 @@ internal static class DependencyTestData
                 {
                     Name = TransitivePackage,
                     Version = NuGetVersion.Parse("2.1.0"),
-                    Type = "package"
+                    Type = "package",
+                    Path = "transitive.package/2.1.0"
                 },
                 new LockFileLibrary
                 {
@@ -334,6 +337,12 @@ internal static class DependencyTestData
                     Type = "project",
                     MSBuildProject = relativeProjectPath
                 }
+            ],
+            PackageFolders =
+            [
+                new LockFileItem(Path.Combine(
+                    Path.GetDirectoryName(rootProjectPath)!,
+                    "packages"))
             ]
         };
     }

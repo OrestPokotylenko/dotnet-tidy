@@ -22,6 +22,7 @@ public sealed class DependencyGraphBuilderTests
 
         Assert.Equal(DependencyTestData.Framework, graph.TargetFramework);
         Assert.Equal("win-x64", graph.RuntimeIdentifier);
+        Assert.Single(graph.PackageFolders);
         Assert.Equal(3, graph.Nodes.Count);
 
         DependencyNode direct =
@@ -29,6 +30,7 @@ public sealed class DependencyGraphBuilderTests
         Assert.Equal(DependencyType.Package, direct.Type);
         Assert.Equal("1.0.0", direct.Version);
         Assert.True(direct.IsDirectDependency);
+        Assert.Equal("direct.package/1.0.0", direct.PackagePath);
         Assert.True(direct.Assets.HasLibraryInventory);
         Assert.Single(direct.Assets.Compile);
         Assert.Single(direct.Assets.Analyzers);
@@ -42,6 +44,9 @@ public sealed class DependencyGraphBuilderTests
             graph.Nodes[DependencyTestData.ProjectDependency];
         Assert.Equal(DependencyType.Project, project.Type);
         Assert.True(project.IsDirectDependency);
+        Assert.EndsWith(
+            Path.Combine("Referenced", "Referenced.csproj"),
+            project.ProjectPath);
 
         DependencyEdge edge = Assert.Single(graph.Edges);
         Assert.Equal(DependencyTestData.DirectPackage, edge.SourceId);
