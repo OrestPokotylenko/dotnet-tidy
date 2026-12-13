@@ -1,0 +1,153 @@
+using DotnetTidy.Core.Domain.Analysis;
+using DotnetTidy.Core.Domain.Classification;
+using DotnetTidy.Core.Domain.Dependencies;
+using DotnetTidy.Core.IO;
+
+namespace DotnetTidy.Core.Classification;
+
+internal static class DependencyClassificationReasonFactory
+{
+    public static DependencyClassificationReason Create(
+        DependencyClassificationReasonCode code,
+        DependencyClassificationReasonKind kind,
+        string message,
+        IEnumerable<DependencyClassificationEvidence>? evidence = null)
+    {
+        return new DependencyClassificationReason(
+            code,
+            kind,
+            message,
+            [.. (evidence ?? [])
+                .Distinct()
+                .OrderBy(item => item.Kind, StringComparer.Ordinal)
+                .ThenBy(item => item.Value, StringComparer.Ordinal)
+                .ThenBy(item => item.Detail, StringComparer.Ordinal)]);
+    }
+
+    public static DependencyClassificationReason[] Order(
+        IEnumerable<DependencyClassificationReason> reasons)
+    {
+        return [.. reasons
+            .Distinct()
+            .OrderBy(reason => reason.Code)
+            .ThenBy(reason => reason.Message, StringComparer.Ordinal)];
+    }
+
+    public static bool IsModificationAllowed(
+        string projectPath,
+        DependencyDeclaration declaration,
+        List<DependencyClassificationReason> reasons)
+    {
+        bool local = PathUtilities.Comparer.Equals(
+            PathUtilities.Normalize(projectPath),
+            PathUtilities.Normalize(declaration.DefiningProjectPath));
+
+        if (!local || declaration.Location?.IsImported == true)
+        {
+            reasons.Add(Create(
+                DependencyClassificationReasonCode.ImportedDeclaration,
+                DependencyClassificationReasonKind.Blocking,
+                "The dependency declaration is defined outside the evaluated project file."));
+        }
+
+        if (declaration.IsImplicit)
+        {
+            reasons.Add(Create(
+                DependencyClassificationReasonCode.ImplicitDeclaration,
+                DependencyClassificationReasonKind.Blocking,
+                "The dependency declaration is implicitly defined."));
+        }
+
+        return declaration.Identity.IsReliable && local &&
+               declaration.Location?.IsImported != true &&
+               !declaration.IsImplicit;
+    }
+
+    public static void AddPositiveEvidence(
+        DependencyNode node,
+        DependencyUsage? usage,
+        List<DependencyClassificationReason> reasons)
+    {
+        IEnumerable<DependencyClassificationEvidence> evidence = usage?.Assemblies
+            .Where(mapping =>
+                mapping.Status == AssemblyMappingStatus.Mapped &&
+                mapping.Assembly.IsUsed == true &&
+                mapping.Candidates.Count == 1 &&
+                string.Equals(
+                    mapping.Candidates[0].DependencyId,
+                    node.Id,
+                    StringComparison.OrdinalIgnoreCase))
+            .Select(mapping => new DependencyClassificationEvidence(
+                "Assembly",
+                mapping.Assembly.Identity,
+                mapping.Assembly.Path)) ?? [];
+
+        reasons.Add(Create(
+            DependencyClassificationReasonCode.CompileTimeAssemblyUsed,
+            DependencyClassificationReasonKind.Supporting,
+            "At least one reliably associated compile-time assembly is used.",
+            evidence));
+    }
+
+    public static void AddPositiveEvidenceIfPresent(
+        DependencyNode node,
+        DependencyUsage? usage,
+        List<DependencyClassificationReason> reasons)
+    {
+        if (usage?.Assemblies.Any(mapping =>
+                mapping.Status == AssemblyMappingStatus.Mapped &&
+                mapping.Assembly.IsUsed == true &&
+                mapping.Candidates.Count == 1 &&
+                string.Equals(
+                    mapping.Candidates[0].DependencyId,
+                    node.Id,
+                    StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            AddPositiveEvidence(node, usage, reasons);
+        }
+    }
+
+    public static void AddAssetReasons(
+        DependencyAssets assets,
+        List<DependencyClassificationReason> reasons)
+    {
+        AddAssetReason(assets.Runtime, DependencyClassificationReasonCode.RuntimeAssetsPresent, "runtime", reasons);
+        AddAssetReason(assets.Native, DependencyClassificationReasonCode.NativeAssetsPresent, "native", reasons);
+        AddAssetReason(assets.RuntimeTargets, DependencyClassificationReasonCode.RuntimeTargetsPresent, "runtime target", reasons);
+        AddAssetReason(assets.Build, DependencyClassificationReasonCode.BuildAssetsPresent, "build", reasons);
+        AddAssetReason(assets.BuildTransitive, DependencyClassificationReasonCode.BuildTransitiveAssetsPresent, "build-transitive", reasons);
+        AddAssetReason(assets.BuildMultiTargeting, DependencyClassificationReasonCode.BuildMultiTargetingAssetsPresent, "build-multitargeting", reasons);
+        AddAssetReason(assets.Analyzers, DependencyClassificationReasonCode.AnalyzerOrSourceGeneratorAssetsPresent, "analyzer or source generator", reasons);
+        AddAssetReason(assets.ContentFiles, DependencyClassificationReasonCode.ContentFilesPresent, "content", reasons);
+        AddAssetReason(assets.Resources, DependencyClassificationReasonCode.ResourceAssetsPresent, "resource", reasons);
+        AddAssetReason(assets.Tools, DependencyClassificationReasonCode.ToolAssetsPresent, "tool", reasons);
+
+        if (!assets.HasLibraryInventory)
+        {
+            reasons.Add(Create(
+                DependencyClassificationReasonCode.IncompleteLibraryInventory,
+                DependencyClassificationReasonKind.Blocking,
+                "The restored library inventory is incomplete."));
+        }
+    }
+
+    private static void AddAssetReason(
+        IReadOnlyList<string> assets,
+        DependencyClassificationReasonCode code,
+        string description,
+        List<DependencyClassificationReason> reasons)
+    {
+        if (assets.Count == 0)
+        {
+            return;
+        }
+
+        reasons.Add(Create(
+            code,
+            DependencyClassificationReasonKind.Blocking,
+            $"The dependency provides {description} assets.",
+            assets.Select(asset => new DependencyClassificationEvidence(
+                "Asset",
+                asset))));
+    }
+}

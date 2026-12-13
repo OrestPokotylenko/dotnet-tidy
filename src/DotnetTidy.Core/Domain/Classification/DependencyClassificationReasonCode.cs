@@ -1,0 +1,37 @@
+namespace DotnetTidy.Core.Domain.Classification;
+
+internal enum DependencyClassificationReasonCode
+{
+    CompileTimeAssemblyUsed,
+    NoCompileTimeAssemblyUsed,
+    NoCompileTimeAssemblies,
+    UsedTransitiveDependencyIsOnlyKnownPath,
+    UsedTransitiveDependencyHasAlternativePaths,
+    RuntimeAssetsPresent,
+    NativeAssetsPresent,
+    RuntimeTargetsPresent,
+    BuildAssetsPresent,
+    BuildTransitiveAssetsPresent,
+    BuildMultiTargetingAssetsPresent,
+    AnalyzerOrSourceGeneratorAssetsPresent,
+    ContentFilesPresent,
+    ResourceAssetsPresent,
+    ToolAssetsPresent,
+    IncompleteAnalysis,
+    MissingDependencyGraph,
+    AmbiguousDependencyGraph,
+    IncompleteLibraryInventory,
+    AmbiguousAssemblyOwnership,
+    UnresolvedAssemblyOwnership,
+    UnsupportedDependencyType,
+    MalformedDependencyGraph,
+    ImplicitDeclaration,
+    ImportedDeclaration,
+    CentralTransitivePin,
+    ReferenceOutputAssemblyDisabled,
+    DeclarationNotPresentInContext,
+    AmbiguousDeclarationIdentity,
+    MissingDependencyEvidence,
+    ExplicitlyIgnored,
+    NoStaticSafeRemovalPolicy
+}

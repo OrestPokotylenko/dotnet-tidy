@@ -139,7 +139,8 @@ internal static class ProjectEvaluator
                 ExcludeAssets: GetOptionalMetadata(item, "ExcludeAssets"),
                 DefiningProjectPath: item.GetMetadataValue("DefiningProjectFullPath"),
                 IsImplicitlyDefined: IsTrue(
-                    item.GetMetadataValue("IsImplicitlyDefined"))))];
+                    item.GetMetadataValue("IsImplicitlyDefined")),
+                DeclarationLocation: GetDeclarationLocation(item)))];
     }
 
     private static ProjectReference[] GetProjectReferences(Project project)
@@ -154,7 +155,8 @@ internal static class ProjectEvaluator
                 StringComparison.OrdinalIgnoreCase),
             IncludeAssets: GetOptionalMetadata(item, "IncludeAssets"),
             ExcludeAssets: GetOptionalMetadata(item, "ExcludeAssets"),
-            PrivateAssets: GetOptionalMetadata(item, "PrivateAssets")))];
+            PrivateAssets: GetOptionalMetadata(item, "PrivateAssets"),
+            DeclarationLocation: GetDeclarationLocation(item)))];
     }
 
     private static AssemblyReference[] GetAssemblyReferences(
@@ -180,6 +182,20 @@ internal static class ProjectEvaluator
         string value = item.GetMetadataValue(name);
 
         return string.IsNullOrEmpty(value) ? null : value;
+    }
+
+    private static DependencyDeclarationLocation GetDeclarationLocation(
+        ProjectItem item)
+    {
+        Microsoft.Build.Construction.ElementLocation location =
+            item.Xml.Location;
+
+        return new DependencyDeclarationLocation(
+            location.File,
+            location.Line,
+            location.Column,
+            item.UnevaluatedInclude,
+            item.IsImported);
     }
 
     private static CentralPackageVersion[] GetCentralPackageVersions(
