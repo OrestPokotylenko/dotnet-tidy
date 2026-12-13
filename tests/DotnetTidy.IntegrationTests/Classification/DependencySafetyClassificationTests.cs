@@ -1,0 +1,304 @@
+using System.Xml.Linq;
+using DotnetTidy.Core.Analysis;
+using DotnetTidy.Core.Analysis.Roslyn;
+using DotnetTidy.Core.Classification;
+using DotnetTidy.Core.Dependencies;
+using DotnetTidy.Core.Domain.Analysis;
+using DotnetTidy.Core.Domain.Classification;
+using DotnetTidy.Core.Domain.Dependencies;
+using DotnetTidy.Core.Domain.Evaluation;
+using DotnetTidy.Core.Evaluation;
+using DotnetTidy.IntegrationTests.Infrastructure;
+using NuGet.ProjectModel;
+
+namespace DotnetTidy.IntegrationTests.Classification;
+
+[Collection(MSBuildIntegrationCollectionDefinition.Name)]
+public sealed class DependencySafetyClassificationTests
+{
+    private const string PackageVersion = "1.0.0";
+
+    [Fact]
+    public async Task Classify_WithUsedAndUnusedPackages_ProducesConservativeResults()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        await CreatePackageAsync(
+            workspace,
+            "DotnetTidy.Classification.Used",
+            "ClassificationUsed",
+            "namespace ClassificationUsed; public sealed class Marker { }");
+        await CreatePackageAsync(
+            workspace,
+            "DotnetTidy.Classification.Unused",
+            "ClassificationUnused",
+            "namespace ClassificationUnused; public sealed class Marker { }");
+        TemporaryProject consumer = CreateConsumer(
+            workspace,
+            "ClassificationConsumer",
+            [
+                "DotnetTidy.Classification.Used",
+                "DotnetTidy.Classification.Unused"
+            ],
+            "namespace ClassificationConsumer; internal sealed class Value { private readonly ClassificationUsed.Marker _marker = new(); }");
+        await RestoreAsync(workspace, consumer);
+
+        ProjectDependencyClassificationAnalysis result = await AnalyzeAsync(
+            consumer,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(DependencyClassification.Used, Assert.Single(
+            result.Declarations,
+            declaration => declaration.Id ==
+                "DotnetTidy.Classification.Used").Classification);
+        DependencyDeclarationClassification unused = Assert.Single(
+            result.Declarations,
+            declaration => declaration.Id ==
+                "DotnetTidy.Classification.Unused");
+        Assert.Equal(
+            DependencyClassification.PossiblyUnused,
+            unused.Classification);
+        Assert.Contains(
+            unused.Reasons,
+            reason => reason.Code ==
+                DependencyClassificationReasonCode.NoStaticSafeRemovalPolicy);
+        Assert.DoesNotContain(
+            result.Declarations,
+            declaration => declaration.Classification ==
+                DependencyClassification.SafeToRemove);
+    }
+
+    [Fact]
+    public async Task Classify_WithAlternativePathsToUsedTransitivePackage_DoesNotMarkParentsUsed()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        const string ChildId = "DotnetTidy.Classification.SharedChild";
+        await CreatePackageAsync(
+            workspace,
+            ChildId,
+            "ClassificationSharedChild",
+            "namespace ClassificationSharedChild; public sealed class Marker { }");
+        await CreateParentPackageAsync(
+            workspace,
+            "DotnetTidy.Classification.FirstParent",
+            "ClassificationFirstParent",
+            ChildId);
+        await CreateParentPackageAsync(
+            workspace,
+            "DotnetTidy.Classification.SecondParent",
+            "ClassificationSecondParent",
+            ChildId);
+        TemporaryProject consumer = CreateConsumer(
+            workspace,
+            "AlternativePathConsumer",
+            [
+                "DotnetTidy.Classification.FirstParent",
+                "DotnetTidy.Classification.SecondParent"
+            ],
+            "namespace AlternativePathConsumer; internal sealed class Value { private readonly ClassificationSharedChild.Marker _marker = new(); }");
+        await RestoreAsync(workspace, consumer);
+
+        ProjectDependencyClassificationAnalysis result = await AnalyzeAsync(
+            consumer,
+            TestContext.Current.CancellationToken);
+
+        DependencyDeclarationClassification[] parents = [.. result.Declarations
+            .Where(declaration => declaration.Id.EndsWith(
+                "Parent",
+                StringComparison.Ordinal))];
+        Assert.Equal(2, parents.Length);
+        Assert.All(parents, parent =>
+        {
+            Assert.Equal(
+                DependencyClassification.PossiblyUnused,
+                parent.Classification);
+            Assert.Contains(
+                parent.Reasons,
+                reason => reason.Code ==
+                    DependencyClassificationReasonCode.UsedTransitiveDependencyHasAlternativePaths);
+        });
+    }
+
+    [Fact]
+    public async Task Classify_WithImportedDeclaration_SeparatesClassificationFromModification()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        const string PackageId = "DotnetTidy.Classification.Imported";
+        await CreatePackageAsync(
+            workspace,
+            PackageId,
+            "ClassificationImported",
+            "namespace ClassificationImported; public sealed class Marker { }");
+
+        XDocument props = new(
+            new XElement(
+                "Project",
+                new XElement(
+                    "ItemGroup",
+                    new XElement(
+                        "PackageReference",
+                        new XAttribute("Include", PackageId),
+                        new XAttribute("Version", PackageVersion)))));
+        props.Save(Path.Combine(workspace.RootPath, "Directory.Build.props"));
+        TemporaryProject consumer = CreateConsumer(
+            workspace,
+            "ImportedDeclarationConsumer",
+            packageIds: [],
+            "namespace ImportedDeclarationConsumer; internal sealed class Value { }");
+        await RestoreAsync(workspace, consumer);
+
+        DependencyDeclarationClassification declaration = Assert.Single(
+            (await AnalyzeAsync(
+                consumer,
+                TestContext.Current.CancellationToken)).Declarations);
+
+        Assert.Equal(
+            DependencyClassification.PossiblyUnused,
+            declaration.Classification);
+        Assert.False(declaration.IsModificationAllowed);
+        Assert.Contains(
+            declaration.Reasons,
+            reason => reason.Code ==
+                DependencyClassificationReasonCode.ImportedDeclaration);
+    }
+
+    private static async Task<ProjectDependencyClassificationAnalysis> AnalyzeAsync(
+        TemporaryProject project,
+        CancellationToken ct)
+    {
+        EvaluatedProject evaluated = ProjectEvaluator.Evaluate(
+            project.ProjectPath);
+        LockFile lockFile = AssetsFileReader.Read(
+            evaluated.TargetFrameworks[0].AssetsFilePath);
+        AssetsFileValidator.Validate(lockFile, evaluated);
+        IReadOnlyList<DependencyGraph> graphs =
+            DependencyGraphBuilder.Build(lockFile);
+        ProjectUsageAnalysis assemblyUsage =
+            await AssemblyUsageAnalyzer.AnalyzeAsync(evaluated, ct);
+        List<ReferenceResolutionAnalysis> references = [];
+
+        foreach (EvaluatedTargetFramework framework in evaluated.TargetFrameworks)
+        {
+            references.Add(await ResolvedAssemblyReferenceReader.ReadAsync(
+                evaluated.Path,
+                framework,
+                ct));
+        }
+
+        ProjectDependencyUsageAnalysis usage = DependencyUsageAnalyzer.Analyze(
+            evaluated,
+            graphs,
+            assemblyUsage,
+            references,
+            ct);
+
+        return DependencySafetyClassifier.Classify(
+            evaluated,
+            graphs,
+            usage,
+            ignoredDeclarations: null,
+            ct);
+    }
+
+    private static async Task CreatePackageAsync(
+        TemporaryDotnetWorkspace workspace,
+        string packageId,
+        string assemblyName,
+        string source)
+    {
+        TemporaryProject package = TemporaryProject.Create(
+            workspace.RootPath,
+            assemblyName,
+            CreatePackageProject(packageId, assemblyName),
+            new Dictionary<string, string> { ["Marker.cs"] = source });
+        await workspace.CreatePackageAsync(
+            package,
+            TestContext.Current.CancellationToken);
+    }
+
+    private static async Task CreateParentPackageAsync(
+        TemporaryDotnetWorkspace workspace,
+        string packageId,
+        string assemblyName,
+        string childPackageId)
+    {
+        XDocument project = CreatePackageProject(packageId, assemblyName);
+        project.Root!.Add(new XElement(
+            "ItemGroup",
+            new XElement(
+                "PackageReference",
+                new XAttribute("Include", childPackageId),
+                new XAttribute("Version", PackageVersion))));
+        TemporaryProject package = TemporaryProject.Create(
+            workspace.RootPath,
+            assemblyName,
+            project,
+            new Dictionary<string, string>
+            {
+                ["Marker.cs"] =
+                    $"namespace {assemblyName}; public sealed class Marker {{ }}"
+            });
+        await workspace.CreatePackageAsync(
+            package,
+            TestContext.Current.CancellationToken);
+    }
+
+    private static XDocument CreatePackageProject(
+        string packageId,
+        string assemblyName)
+    {
+        return new XDocument(
+            new XElement(
+                "Project",
+                new XAttribute("Sdk", "Microsoft.NET.Sdk"),
+                new XElement(
+                    "PropertyGroup",
+                    new XElement("TargetFramework", "net10.0"),
+                    new XElement("PackageId", packageId),
+                    new XElement("PackageVersion", PackageVersion),
+                    new XElement("AssemblyName", assemblyName),
+                    new XElement("Authors", "DotnetTidy"),
+                    new XElement("Description", "Classification integration fixture."),
+                    new XElement("NuGetAudit", "false"))));
+    }
+
+    private static TemporaryProject CreateConsumer(
+        TemporaryDotnetWorkspace workspace,
+        string name,
+        IReadOnlyList<string> packageIds,
+        string source)
+    {
+        XElement root = new(
+            "Project",
+            new XAttribute("Sdk", "Microsoft.NET.Sdk"),
+            new XElement(
+                "PropertyGroup",
+                new XElement("TargetFramework", "net10.0"),
+                new XElement("NuGetAudit", "false")));
+
+        if (packageIds.Count > 0)
+        {
+            root.Add(new XElement(
+                "ItemGroup",
+                packageIds.Select(packageId => new XElement(
+                    "PackageReference",
+                    new XAttribute("Include", packageId),
+                    new XAttribute("Version", PackageVersion)))));
+        }
+
+        return TemporaryProject.Create(
+            workspace.RootPath,
+            name,
+            new XDocument(root),
+            new Dictionary<string, string> { ["Consumer.cs"] = source });
+    }
+
+    private static async Task RestoreAsync(
+        TemporaryDotnetWorkspace workspace,
+        TemporaryProject project)
+    {
+        DotnetCommandResult restore = await workspace.RestoreAsync(
+            project,
+            TestContext.Current.CancellationToken);
+        restore.EnsureSuccess();
+    }
+}
