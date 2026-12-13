@@ -4,6 +4,7 @@ internal sealed record EvaluatedTargetFramework(
     string TargetFramework,
     string Configuration,
     string Platform,
+    string? RuntimeIdentifier,
     string AssetsFilePath,
     bool ManagePackageVersionsCentrally,
     bool CentralPackageTransitivePinningEnabled,

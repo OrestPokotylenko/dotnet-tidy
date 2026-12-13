@@ -361,6 +361,7 @@ internal static class AssemblyUsageAnalyzer
             framework.TargetFramework,
             framework.Configuration,
             framework.Platform,
+            framework.RuntimeIdentifier,
             status,
             assemblies,
             orderedDiagnostics);

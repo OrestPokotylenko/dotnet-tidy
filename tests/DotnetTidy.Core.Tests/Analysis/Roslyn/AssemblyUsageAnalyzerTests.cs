@@ -205,6 +205,7 @@ public sealed class AssemblyUsageAnalyzerTests
             TargetFramework: "net10.0",
             Configuration: "Debug",
             Platform: "AnyCPU",
+            RuntimeIdentifier: null,
             AssetsFilePath: string.Empty,
             ManagePackageVersionsCentrally: false,
             CentralPackageTransitivePinningEnabled: false,

@@ -613,6 +613,7 @@ public sealed class AssemblyUsageAnalyzerTests
             TargetFramework: targetFramework,
             Configuration: "Debug",
             Platform: "AnyCPU",
+            RuntimeIdentifier: null,
             AssetsFilePath: string.Empty,
             ManagePackageVersionsCentrally: false,
             CentralPackageTransitivePinningEnabled: false,
