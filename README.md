@@ -1,41 +1,158 @@
 # dotnet-tidy
 
-`dotnet-tidy` is an early-development .NET tool for dependency hygiene,
+`dotnet-tidy` is an analysis-only Alpha .NET tool for dependency hygiene,
 inspired by `go mod tidy`.
 
-The current `0.1.0` release provides the CLI foundation only. Commands print
-the selected mode and target; they do not inspect or modify dependencies yet.
+It evaluates restored .NET projects, maps compile-time assembly usage to
+resolved package and project dependencies, and reports conservative dependency
+classifications. It does not remove dependencies or edit project files.
+
+## Installation
+
+Build and install the tool from a local package:
+
+```shell
+dotnet pack src/DotnetTidy.Cli/DotnetTidy.Cli.csproj -c Release -o artifacts/package
+dotnet tool install --global DotnetTidy --add-source artifacts/package --version 0.1.0
+```
+
+For local development, the CLI can also be run directly:
+
+```shell
+dotnet run --project src/DotnetTidy.Cli -- --project path/to/App.csproj
+```
+
+The selected projects must already be restored. Analysis never runs restore
+implicitly.
 
 ## Usage
 
 ```text
 dotnet-tidy [options]
 
---check                Check dependencies without modifying files.
---diff                 Preview proposed dependency changes.
---project <project>    Target a project file.
---solution <solution>  Target a solution file.
--v, --verbose          Enable detailed output.
+--check                Run analysis using CI-oriented exit codes.
+--diff                 Unavailable in the analysis-only Alpha.
+--project <project>    Analyze a C# project file.
+--solution <solution>  Analyze a .sln or .slnx solution.
+-v, --verbose          Include used dependencies, contexts and detailed evidence.
 ```
 
-Without `--project` or `--solution`, the tool targets the current directory.
-`--check` and `--diff` are mutually exclusive, as are `--project` and
-`--solution`.
+Without `--project` or `--solution`, the tool discovers a project or solution
+in the current directory. Discovery is intentionally non-recursive. A solution
+is preferred over projects; ambiguous targets must be selected explicitly.
+
+Examples:
+
+```shell
+dotnet-tidy --project src/App/App.csproj
+dotnet-tidy --solution App.slnx --verbose
+dotnet-tidy --solution App.sln --check
+```
+
+Default output shows project statuses and actionable findings. Use `--verbose`
+for used dependencies, evaluation contexts, evidence and diagnostic details.
+Interactive terminals use color and symbols where supported. Redirected output
+uses plain text with ASCII-compatible status markers. `NO_COLOR` suppresses color.
+
+```text
+DotnetTidy 0.1.0
+
+App.slnx - 2 projects
+
+  + App.Core  Complete
+  ! App.Cli  Incomplete
+
+Summary
+  Used                0
+  Possibly unused     0
+  Unknown             0
+
+! Analysis incomplete - 1/2 projects complete
+
+Scope: default configuration/platform, declared TFM/RID contexts.
+No dependency files modified.
+```
+
+`--diff` is retained for command-line compatibility but is rejected because
+dependency removal and diff generation are not yet supported.
+
+## Classifications
+
+- `Used`: positive evidence associates the dependency with compile-time usage,
+  or it is the only known direct path to a used transitive dependency.
+- `PossiblyUnused`: authoritative compile-time analysis found no usage, but
+  static evidence does not establish removal safety. This is a warning.
+- `Unknown`: the dependency cannot be classified reliably. An individual
+  `Unknown` result does not by itself mean the whole project analysis failed.
+- `Ignored`: the declaration was explicitly excluded from classification.
+- `SafeToRemove`: sufficient evidence under a supported removal policy. The
+  current Alpha policy deliberately produces no results in this category.
+
+`PossiblyUnused` must not be interpreted as permission to remove a dependency.
+Runtime loading, reflection, dependency injection, analyzers, source generators,
+native assets and MSBuild behavior may not be visible to compile-time analysis.
+
+## Check mode and exit codes
+
+Check mode fails for confirmed `SafeToRemove` results, not for
+`PossiblyUnused` warnings. Incomplete analysis never produces a misleading
+successful check.
+
+Exit-code precedence is cancellation, argument/target rejection, fatal error,
+incomplete analysis, check finding, then success.
+
+| Code | Meaning |
+| ---: | --- |
+| 0 | Analysis completed; no confirmed removable dependency failed the check. |
+| 1 | Invalid arguments, invalid or ambiguous target, or unavailable mode. |
+| 2 | `--check` found at least one `SafeToRemove` declaration. |
+| 3 | At least one requested project was unsupported, missing, failed or incompletely analyzed. Successful project results are still reported. |
+| 4 | Fatal SDK initialization or unexpected execution failure. |
+| 130 | Analysis was canceled. |
+
+Because the Alpha policy has no safe-removal rule, a complete check currently
+passes even when it reports `PossiblyUnused` warnings.
+
+## Analysis scope and limitations
+
+- `.csproj`, `.sln` and `.slnx` targets are supported.
+- Only C# projects listed in a selected solution are top-level results.
+- Referenced projects outside the solution may be loaded to establish dependency
+  evidence, but are not presented as independently requested targets.
+- Analysis is sequential for deterministic behavior and predictable MSBuild and
+  Roslyn resource management.
+- The project default configuration and platform, all declared target frameworks,
+  and declared runtime identifiers are evaluated. Arbitrary property matrices
+  are not enumerated.
+- One compatible .NET SDK is registered for the process. Projects requiring
+  incompatible SDK selections cannot be fully analyzed together.
+- Project files, central package declarations and dependency lock files are not
+  modified. MSBuild or Roslyn design-time evaluation may create or update
+  incidental intermediate files under `obj`.
+
+## Troubleshooting
+
+- **Assets file not found or stale:** run `dotnet restore` for the selected
+  project or solution, then rerun the analysis.
+- **No compatible SDK:** install an SDK compatible with the repository's
+  `global.json` and target frameworks.
+- **Incomplete compilation:** resolve compiler and workspace diagnostics shown
+  by verbose output. Negative usage evidence is not trusted from an incomplete
+  compilation.
+- **Multiple targets found:** use `--project` or `--solution` explicitly.
 
 ## Development
 
 ```shell
 dotnet restore DotnetTidy.slnx --locked-mode
-dotnet build DotnetTidy.slnx
+dotnet format DotnetTidy.slnx --verify-no-changes --no-restore --severity warn
+dotnet build DotnetTidy.slnx -c Release --no-restore
 
 # Unit tests only
-dotnet test tests/DotnetTidy.UnitTests.slnx
+dotnet test tests/DotnetTidy.UnitTests.slnx -c Release --no-build
 
 # Integration tests only
-dotnet test tests/DotnetTidy.IntegrationTests/DotnetTidy.IntegrationTests.csproj
-
-# All tests
-dotnet test DotnetTidy.slnx
+dotnet test tests/DotnetTidy.IntegrationTests/DotnetTidy.IntegrationTests.csproj -c Release --no-build
 ```
 
 Licensed under the MIT License.

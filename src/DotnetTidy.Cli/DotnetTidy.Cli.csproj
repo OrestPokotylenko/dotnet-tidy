@@ -6,6 +6,8 @@
     <ToolCommandName>dotnet-tidy</ToolCommandName>
     <PackageId>DotnetTidy</PackageId>
     <Version>0.1.0</Version>
+    <InformationalVersion>$(Version)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Authors>Orest Pokotylenko</Authors>
     <Description>A safety-first dependency hygiene tool for .NET.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -21,6 +23,7 @@
     <PackageReference Include="Microsoft.Build.Framework" ExcludeAssets="runtime" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NET.StringTools" ExcludeAssets="runtime" PrivateAssets="all" />
     <PackageReference Include="System.CommandLine" />
+    <PackageReference Include="Spectre.Console" />
   </ItemGroup>
 
   <ItemGroup>
