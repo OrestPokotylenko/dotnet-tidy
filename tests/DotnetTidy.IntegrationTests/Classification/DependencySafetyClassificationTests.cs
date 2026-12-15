@@ -19,6 +19,72 @@ public sealed class DependencySafetyClassificationTests
     private const string PackageVersion = "1.0.0";
 
     [Fact]
+    public async Task Classify_WithPrivateProjectPackageAndMissingTransitiveTarget_PreservesResolvedReachability()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        const string ChildId = "DotnetTidy.Classification.FilteredChild";
+        const string ParentId = "DotnetTidy.Classification.FilteredParent";
+        await CreatePackageAsync(workspace, ChildId, "FilteredChild",
+            "namespace FilteredChild; public sealed class Marker { }");
+        await CreateParentPackageAsync(workspace, ParentId, "FilteredParent", ChildId);
+
+        XDocument libraryProject = CreatePackageProject(
+            "DotnetTidy.Classification.Project", "FilteredProject");
+        libraryProject.Root!.Add(new XElement("ItemGroup",
+            new XElement("PackageReference",
+                new XAttribute("Include", ChildId),
+                new XAttribute("Version", PackageVersion),
+                new XAttribute("PrivateAssets", "all")),
+            new XElement("PackageReference",
+                new XAttribute("Include", ParentId),
+                new XAttribute("Version", PackageVersion))));
+        TemporaryProject library = TemporaryProject.Create(
+            workspace.RootPath, "FilteredProject", libraryProject,
+            new Dictionary<string, string>
+            {
+                ["Marker.cs"] =
+                    "namespace FilteredProject; public sealed class Marker { }"
+            });
+        await RestoreAsync(workspace, library);
+
+        XDocument consumerProject = CreatePackageProject(
+            "DotnetTidy.Classification.Consumer", "FilteredConsumer");
+        consumerProject.Root!.Add(new XElement("ItemGroup",
+            new XElement("ProjectReference",
+                new XAttribute("Include", library.ProjectPath))));
+        TemporaryProject consumer = TemporaryProject.Create(
+            workspace.RootPath, "FilteredConsumer", consumerProject,
+            new Dictionary<string, string>
+            {
+                ["Consumer.cs"] =
+                    "namespace FilteredConsumer; internal sealed class Value { private readonly FilteredParent.Marker _marker = new(); }"
+            });
+        await RestoreAsync(workspace, consumer);
+
+        LockFile lockFile = AssetsFileReader.Read(consumer.AssetsFilePath);
+        LockFileTarget target = Assert.Single(lockFile.Targets);
+        LockFileTargetLibrary parent = Assert.Single(target.Libraries,
+            item => item.Name == ParentId);
+        Assert.Contains(parent.Dependencies, dependency => dependency.Id == ChildId);
+        Assert.DoesNotContain(target.Libraries, item => item.Name == ChildId);
+        Assert.DoesNotContain(lockFile.Libraries, item => item.Name == ChildId);
+
+        DependencyGraph graph = Assert.Single(DependencyGraphBuilder.Build(lockFile));
+        Assert.DoesNotContain(graph.Edges, edge => edge.TargetId == ChildId);
+        Assert.True(DependencyGraphIndex.TryCreate(graph, out DependencyGraphIndex? index,
+            out string? error, TestContext.Current.CancellationToken), error);
+        Assert.Equal("DotnetTidy.Classification.Project",
+            index!.GetExclusiveDirectRoot(ParentId));
+
+        ProjectDependencyClassificationAnalysis result = await AnalyzeAsync(
+            consumer, TestContext.Current.CancellationToken);
+        Assert.Equal(DependencyClassification.Used,
+            Assert.Single(result.Declarations).Classification);
+        Assert.DoesNotContain(result.Declarations, declaration =>
+            declaration.Classification == DependencyClassification.SafeToRemove);
+    }
+
+    [Fact]
     public async Task Classify_WithUsedAndUnusedPackages_ProducesConservativeResults()
     {
         using TemporaryDotnetWorkspace workspace = new();
