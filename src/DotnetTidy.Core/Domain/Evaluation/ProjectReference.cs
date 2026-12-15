@@ -6,4 +6,5 @@ internal record ProjectReference(
     bool ReferenceOutputAssembly,
     string? IncludeAssets,
     string? ExcludeAssets,
-    string? PrivateAssets);
+    string? PrivateAssets,
+    DependencyDeclarationLocation? DeclarationLocation = null);

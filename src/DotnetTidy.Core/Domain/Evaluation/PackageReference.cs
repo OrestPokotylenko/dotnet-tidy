@@ -8,4 +8,5 @@ internal record PackageReference(
     string? IncludeAssets,
     string? ExcludeAssets,
     string DefiningProjectPath,
-    bool IsImplicitlyDefined);
+    bool IsImplicitlyDefined,
+    DependencyDeclarationLocation? DeclarationLocation = null);

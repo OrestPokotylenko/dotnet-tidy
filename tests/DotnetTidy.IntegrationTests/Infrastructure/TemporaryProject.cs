@@ -25,6 +25,33 @@ internal sealed class TemporaryProject
         "obj",
         "project.assets.json");
 
+    public static TemporaryProject Create(
+        string workspacePath,
+        string directoryName,
+        XDocument project,
+        IReadOnlyDictionary<string, string>? files = null)
+    {
+        string directoryPath = Path.Combine(workspacePath, directoryName);
+        string projectPath = Path.Combine(
+            directoryPath,
+            $"{directoryName}.csproj");
+
+        Directory.CreateDirectory(directoryPath);
+        project.Save(projectPath);
+
+        if (files is not null)
+        {
+            foreach ((string relativePath, string content) in files)
+            {
+                string filePath = Path.Combine(directoryPath, relativePath);
+                Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
+                File.WriteAllText(filePath, content);
+            }
+        }
+
+        return new TemporaryProject(directoryPath, projectPath);
+    }
+
     public static TemporaryProject CreatePackageProject(
         string workspacePath,
         string packageId,

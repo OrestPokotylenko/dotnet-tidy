@@ -17,42 +17,52 @@ internal static class ProjectEvaluator
 
         using ProjectCollection collection = new();
 
-        Project project = collection.LoadProject(fullPath);
+        Project outerProject = collection.LoadProject(fullPath);
+        string[] frameworks = GetTargetFrameworks(outerProject);
+        List<EvaluatedTargetFramework> evaluatedFrameworks = [];
 
-        string[] frameworks = GetTargetFrameworks(project);
-
-        if (frameworks.Length == 1 &&
-            string.Equals(
-                project.GetPropertyValue("TargetFramework"),
-                frameworks[0],
-                StringComparison.OrdinalIgnoreCase))
+        foreach (string framework in frameworks)
         {
-            return new EvaluatedProject(
-                fullPath,
-                [EvaluateFramework(project)]);
-        }
-
-        var evaluatedFrameworks =
-            new EvaluatedTargetFramework[frameworks.Length];
-
-        for (int i = 0; i < frameworks.Length; i++)
-        {
-            Dictionary<string, string> globalProperties = new()
+            Dictionary<string, string> frameworkProperties = new()
             {
-                ["TargetFramework"] = frameworks[i]
+                ["TargetFramework"] = framework
             };
 
             Project frameworkProject = collection.LoadProject(
                 fullPath,
-                globalProperties,
+                frameworkProperties,
                 toolsVersion: null);
 
-            evaluatedFrameworks[i] = EvaluateFramework(frameworkProject);
+            string runtimeIdentifier =
+                frameworkProject.GetPropertyValue("RuntimeIdentifier");
+
+            if (!string.IsNullOrWhiteSpace(runtimeIdentifier))
+            {
+                evaluatedFrameworks.Add(EvaluateFramework(frameworkProject));
+                continue;
+            }
+
+            evaluatedFrameworks.Add(EvaluateFramework(frameworkProject));
+
+            foreach (string declaredRuntimeIdentifier in GetRuntimeIdentifiers(
+                         frameworkProject))
+            {
+                Dictionary<string, string> runtimeProperties = new(
+                    frameworkProperties)
+                {
+                    ["RuntimeIdentifier"] = declaredRuntimeIdentifier
+                };
+
+                Project runtimeProject = collection.LoadProject(
+                    fullPath,
+                    runtimeProperties,
+                    toolsVersion: null);
+
+                evaluatedFrameworks.Add(EvaluateFramework(runtimeProject));
+            }
         }
 
-        return new EvaluatedProject(
-            fullPath,
-            evaluatedFrameworks);
+        return new EvaluatedProject(fullPath, evaluatedFrameworks);
     }
 
     private static string[] GetTargetFrameworks(Project project)
@@ -84,6 +94,9 @@ internal static class ProjectEvaluator
             TargetFramework: project.GetPropertyValue("TargetFramework"),
             Configuration: project.GetPropertyValue("Configuration"),
             Platform: project.GetPropertyValue("Platform"),
+            RuntimeIdentifier: GetOptionalProperty(
+                project,
+                "RuntimeIdentifier"),
             AssetsFilePath: project.GetPropertyValue("ProjectAssetsFile"),
             ManagePackageVersionsCentrally: IsTrue(
                 project.GetPropertyValue("ManagePackageVersionsCentrally")),
@@ -95,6 +108,22 @@ internal static class ProjectEvaluator
             ProjectReferences: GetProjectReferences(project),
             AssemblyReferences: GetAssemblyReferences(project),
             CentralPackageVersions: GetCentralPackageVersions(project));
+    }
+
+    private static string[] GetRuntimeIdentifiers(Project project)
+    {
+        return [.. project.GetPropertyValue("RuntimeIdentifiers")
+            .Split(
+                ';',
+                StringSplitOptions.RemoveEmptyEntries |
+                StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
+    }
+
+    private static string? GetOptionalProperty(Project project, string name)
+    {
+        string value = project.GetPropertyValue(name);
+        return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
     private static PackageReference[] GetPackageReferences(
@@ -110,7 +139,8 @@ internal static class ProjectEvaluator
                 ExcludeAssets: GetOptionalMetadata(item, "ExcludeAssets"),
                 DefiningProjectPath: item.GetMetadataValue("DefiningProjectFullPath"),
                 IsImplicitlyDefined: IsTrue(
-                    item.GetMetadataValue("IsImplicitlyDefined"))))];
+                    item.GetMetadataValue("IsImplicitlyDefined")),
+                DeclarationLocation: GetDeclarationLocation(item)))];
     }
 
     private static ProjectReference[] GetProjectReferences(Project project)
@@ -125,7 +155,8 @@ internal static class ProjectEvaluator
                 StringComparison.OrdinalIgnoreCase),
             IncludeAssets: GetOptionalMetadata(item, "IncludeAssets"),
             ExcludeAssets: GetOptionalMetadata(item, "ExcludeAssets"),
-            PrivateAssets: GetOptionalMetadata(item, "PrivateAssets")))];
+            PrivateAssets: GetOptionalMetadata(item, "PrivateAssets"),
+            DeclarationLocation: GetDeclarationLocation(item)))];
     }
 
     private static AssemblyReference[] GetAssemblyReferences(
@@ -151,6 +182,20 @@ internal static class ProjectEvaluator
         string value = item.GetMetadataValue(name);
 
         return string.IsNullOrEmpty(value) ? null : value;
+    }
+
+    private static DependencyDeclarationLocation GetDeclarationLocation(
+        ProjectItem item)
+    {
+        Microsoft.Build.Construction.ElementLocation location =
+            item.Xml.Location;
+
+        return new DependencyDeclarationLocation(
+            location.File,
+            location.Line,
+            location.Column,
+            item.UnevaluatedInclude,
+            item.IsImported);
     }
 
     private static CentralPackageVersion[] GetCentralPackageVersions(

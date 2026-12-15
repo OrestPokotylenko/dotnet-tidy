@@ -33,7 +33,27 @@ internal static class DependencyGraphBuilder
         Dictionary<string, DependencyNode> nodes =
             new(StringComparer.OrdinalIgnoreCase);
 
+        string[] packageFolders = [.. lockFile.PackageFolders
+            .Select(folder => folder.Path)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => Path.GetFullPath(path))
+            .Distinct(OperatingSystem.IsWindows()
+                ? StringComparer.OrdinalIgnoreCase
+                : StringComparer.Ordinal)
+            .OrderBy(path => path, StringComparer.Ordinal)];
+
         List<DependencyEdge> edges = [];
+
+        HashSet<string> targetLibraryIds = target.Libraries
+            .Select(library => library.Name)
+            .OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        HashSet<string> resolvedPackageIds = lockFile.Libraries
+            .Where(library => GetDependencyType(library.Type) == DependencyType.Package)
+            .Select(library => library.Name)
+            .OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         ILookup<string, LockFileLibrary> libraries = lockFile.Libraries.ToLookup(
             library => library.Name,
@@ -72,6 +92,10 @@ internal static class DependencyGraphBuilder
                 _ => false
             };
 
+            string? projectPath = type == DependencyType.Project
+                ? GetProjectPath(resolvedLibrary, projectDirectory)
+                : null;
+
             nodes.Add(
                 id,
                 new DependencyNode(
@@ -79,10 +103,30 @@ internal static class DependencyGraphBuilder
                     Version: version,
                     Type: type,
                     IsDirectDependency: isDirectDependency,
+                    PackagePath: type == DependencyType.Package
+                        ? resolvedLibrary?.Path
+                        : null,
+                    ProjectPath: projectPath,
                     Assets: assets));
 
             foreach (PackageDependency dependency in library.Dependencies)
             {
+                // NuGet can retain a package's declared dependency after the
+                // dependency itself has been excluded from this restore graph.
+                // Only resolved libraries are edges in the graph we analyze.
+                if (!targetLibraryIds.Contains(dependency.Id))
+                {
+                    if (directPackageIds.Contains(dependency.Id) ||
+                        (lockFile.Targets.Count == 1 &&
+                         resolvedPackageIds.Contains(dependency.Id)))
+                    {
+                        throw new InvalidDataException(
+                            $"Dependency '{id}' references missing dependency '{dependency.Id}'.");
+                    }
+
+                    continue;
+                }
+
                 edges.Add(new DependencyEdge(
                     SourceId: id,
                     TargetId: dependency.Id,
@@ -96,6 +140,7 @@ internal static class DependencyGraphBuilder
         return new DependencyGraph(
             TargetFramework: target.TargetFramework.GetShortFolderName(),
             RuntimeIdentifier: target.RuntimeIdentifier,
+            PackageFolders: packageFolders,
             Nodes: nodes,
             Edges: edges);
     }
@@ -159,6 +204,14 @@ internal static class DependencyGraphBuilder
         HashSet<string> directProjectPaths,
         string projectDirectory)
     {
+        return directProjectPaths.Contains(
+            GetProjectPath(library, projectDirectory));
+    }
+
+    private static string GetProjectPath(
+        LockFileLibrary? library,
+        string projectDirectory)
+    {
         string projectPath = library?.MSBuildProject
             ?? throw new InvalidDataException(
                 "Referenced project path is missing.");
@@ -167,11 +220,7 @@ internal static class DependencyGraphBuilder
             .Replace('\\', Path.DirectorySeparatorChar)
             .Replace('/', Path.DirectorySeparatorChar);
 
-        string fullPath = Path.GetFullPath(
-            normalizedPath,
-            projectDirectory);
-
-        return directProjectPaths.Contains(fullPath);
+        return Path.GetFullPath(normalizedPath, projectDirectory);
     }
 
     private static void ValidateGraph(

@@ -1,0 +1,10 @@
+namespace DotnetTidy.Core.Domain.Analysis;
+
+internal sealed record FrameworkUsageAnalysis(
+    string TargetFramework,
+    string Configuration,
+    string Platform,
+    string? RuntimeIdentifier,
+    AnalysisStatus Status,
+    IReadOnlyList<AssemblyUsage> Assemblies,
+    IReadOnlyList<AnalysisDiagnostic> Diagnostics);

@@ -1,11 +1,35 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Xml;
 using DotnetTidy.Core.Discovery;
+using DotnetTidy.Core.Domain.Discovery;
 
 namespace DotnetTidy.Core.Tests.Discovery;
 
 public sealed class SolutionReaderTests
 {
+    [Theory]
+    [InlineData("MixedProjects.sln")]
+    [InlineData("MixedProjects.slnx")]
+    public async Task ReadProjectEntriesAsync_WithMixedProjects_PreservesUnsupportedProjects(
+        string fileName)
+    {
+        IReadOnlyList<SolutionProjectEntry> entries =
+            await SolutionReader.ReadProjectEntriesAsync(
+                GetTestDataPath(fileName),
+                TestContext.Current.CancellationToken);
+
+        Assert.Equal(4, entries.Count);
+        Assert.Equal(2, entries.Count(entry => entry.IsSupported));
+        Assert.Contains(entries, entry =>
+            !entry.IsSupported && entry.Path.EndsWith(
+                "VisualBasic.vbproj",
+                StringComparison.Ordinal));
+        Assert.Contains(entries, entry =>
+            !entry.IsSupported && entry.Path.EndsWith(
+                "FSharp.fsproj",
+                StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("MixedProjects.sln")]
     [InlineData("MixedProjects.slnx")]

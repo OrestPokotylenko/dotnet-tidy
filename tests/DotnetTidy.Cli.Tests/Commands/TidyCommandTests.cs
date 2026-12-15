@@ -1,114 +1,487 @@
 using System.CommandLine;
 using DotnetTidy.Cli.Commands;
+using DotnetTidy.Cli.Reporting;
+using DotnetTidy.Core.Discovery;
+using DotnetTidy.Core.Domain.Analysis;
+using DotnetTidy.Core.Domain.Classification;
+using DotnetTidy.Core.Domain.Dependencies;
+using DotnetTidy.Core.Domain.Discovery;
 
 namespace DotnetTidy.Cli.Tests.Commands;
 
-public sealed class TidyCommandTests
+public sealed class TidyCommandTests : IDisposable
 {
-    [Fact]
-    public async Task InvokeAsync_WithoutOptions_PrintsTidyPlaceholder()
+    private readonly string _workingDirectory = Path.Combine(
+        Path.GetTempPath(),
+        "DotnetTidy.Cli.Tests",
+        Guid.NewGuid().ToString("N"));
+
+    public TidyCommandTests()
     {
-        CommandResult result = await InvokeAsync();
+        Directory.CreateDirectory(_workingDirectory);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithoutOptions_PrintsAnalysisSummary()
+    {
+        DependencyAnalysisResult analysis = CreateResult(
+            AnalysisCompletion.Complete);
+
+        CommandResult result = await InvokeAsync(analysis);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Running placeholder command: tidy", result.Output);
-        Assert.Contains("Target: current directory", result.Output);
+        Assert.Contains($"DotnetTidy {AnalysisReporter.GetVersion()}", result.Output);
+        Assert.Contains("App.csproj - 1 project", result.Output);
+        Assert.Contains("Used", result.Output);
+        Assert.Contains("Possibly unused", result.Output);
+        Assert.Contains("Unknown", result.Output);
+        Assert.Contains("No dependency files modified.", result.Output);
         Assert.Empty(result.Error);
+        Assert.DoesNotContain("\u001b[", result.Output);
+        Assert.DoesNotContain("Ignored", result.Output);
+        Assert.DoesNotContain("Safe to remove", result.Output);
+        Assert.True(result.Output.IndexOf($"DotnetTidy {AnalysisReporter.GetVersion()}", StringComparison.Ordinal) <
+            result.Output.IndexOf("App.csproj - 1 project", StringComparison.Ordinal));
+        Assert.True(result.Output.IndexOf("App.csproj - 1 project", StringComparison.Ordinal) <
+            result.Output.IndexOf("Summary", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task InvokeAsync_WithCheck_PrintsCheckPlaceholder()
+    public async Task InvokeAsync_ReportUsesFullPackageVersion()
     {
-        CommandResult result = await InvokeAsync("--check");
+        CommandResult report = await InvokeAsync(CreateResult(AnalysisCompletion.Complete));
 
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Running placeholder command: check", result.Output);
+        Assert.StartsWith("0.1.0-alpha.", AnalysisReporter.GetVersion());
+        Assert.Contains($"DotnetTidy {AnalysisReporter.GetVersion()}", report.Output);
     }
 
     [Fact]
-    public async Task InvokeAsync_WithDiff_PrintsDiffPlaceholder()
+    public void ProjectStyle_UsesSymbolsForTerminalCapability()
     {
-        CommandResult result = await InvokeAsync("--diff");
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Running placeholder command: diff", result.Output);
-    }
-
-    [Fact]
-    public async Task InvokeAsync_WithProject_PrintsProjectTarget()
-    {
-        CommandResult result = await InvokeAsync(
-            "--project",
-            "src/App/App.csproj");
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Target project: src/App/App.csproj", result.Output);
-    }
-
-    [Fact]
-    public async Task InvokeAsync_WithSolution_PrintsSolutionTarget()
-    {
-        CommandResult result = await InvokeAsync(
-            "--solution",
-            "App.slnx");
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Target solution: App.slnx", result.Output);
+        Assert.Equal("✓", AnalysisReporter.ProjectStyle(AnalysisCompletion.Complete, unicode: true).Symbol);
+        Assert.Equal("✗", AnalysisReporter.ProjectStyle(AnalysisCompletion.Failed, unicode: true).Symbol);
+        Assert.Equal("+", AnalysisReporter.ProjectStyle(AnalysisCompletion.Complete, unicode: false).Symbol);
+        Assert.Equal("x", AnalysisReporter.ProjectStyle(AnalysisCompletion.Failed, unicode: false).Symbol);
     }
 
     [Theory]
-    [InlineData("--verbose")]
-    [InlineData("-v")]
-    public async Task InvokeAsync_WithVerbose_PrintsVerboseMessage(
-        string option)
+    [InlineData((int)AnalysisDiagnosticSeverity.Error, "Errors")]
+    [InlineData((int)AnalysisDiagnosticSeverity.Warning, "Warnings")]
+    public async Task InvokeAsync_WithSingleDiagnosticSeverity_UsesSpecificHeading(
+        int severity,
+        string heading)
     {
-        CommandResult result = await InvokeAsync(option);
+        DependencyAnalysisResult analysis = CreateResult(AnalysisCompletion.Incomplete);
+        ProjectAnalysisResult project = Assert.Single(analysis.Projects) with
+        {
+            Diagnostics =
+            [
+                new AnalysisDiagnostic("Analysis", "DTA5003", (AnalysisDiagnosticSeverity)severity, "A project is unavailable.")
+            ]
+        };
+
+        CommandResult output = await InvokeAsync(analysis with { Projects = [project] });
+
+        Assert.Contains($"{heading}{Environment.NewLine}", output.Output);
+        Assert.DoesNotContain("Diagnostics", output.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithMixedDiagnosticSeverities_UsesDiagnosticsHeading()
+    {
+        DependencyAnalysisResult analysis = CreateResult(AnalysisCompletion.Incomplete);
+        ProjectAnalysisResult project = Assert.Single(analysis.Projects) with
+        {
+            Diagnostics =
+            [
+                new AnalysisDiagnostic("Analysis", "DTA5003", AnalysisDiagnosticSeverity.Error, "A project is unavailable."),
+                new AnalysisDiagnostic("Analysis", "DTA4001", AnalysisDiagnosticSeverity.Warning, "A reference needs review.")
+            ]
+        };
+
+        CommandResult output = await InvokeAsync(analysis with { Projects = [project] });
+
+        Assert.Contains($"Diagnostics{Environment.NewLine}", output.Output);
+        Assert.Contains("Error DTA5003", output.Output);
+        Assert.Contains("Warning DTA4001", output.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithMarkupCharacters_EscapesDynamicText()
+    {
+        string path = Path.Combine(_workingDirectory, "App[beta].csproj");
+        ProjectAnalysisResult project = CreateProjectResult(
+            path,
+            AnalysisCompletion.Incomplete,
+            DependencyClassification.PossiblyUnused);
+        DependencyDeclarationClassification declaration = Assert.Single(project.Classification!.Declarations);
+        declaration = declaration with
+        {
+            Id = "Package[preview]",
+            Reasons =
+            [
+                new DependencyClassificationReason(
+                    DependencyClassificationReasonCode.NoStaticSafeRemovalPolicy,
+                    DependencyClassificationReasonKind.Blocking,
+                    "Evidence [source] needs review.",
+                    Evidence: [])
+            ]
+        };
+        project = project with
+        {
+            Classification = project.Classification with
+            {
+                Declarations = [declaration]
+            },
+            Diagnostics =
+            [
+                new AnalysisDiagnostic(
+                    "Analysis",
+                    "DTA[5003]",
+                    AnalysisDiagnosticSeverity.Error,
+                    "Missing [assets] for <App> & dependencies.")
+            ]
+        };
+        var analysis = new DependencyAnalysisResult(
+            new ResolvedTarget(path, TargetType.Project),
+            MSBuildInstance: null,
+            AnalysisCompletion.Incomplete,
+            [project],
+            Diagnostics: []);
+
+        CommandResult output = await InvokeAsync(analysis);
+        CommandResult verbose = await InvokeAsync(analysis, "--verbose");
+
+        Assert.Contains("App[beta].csproj", output.Output);
+        Assert.Contains("Package[preview]", output.Output);
+        Assert.Contains("DTA[5003]: Missing [assets] for <App> & dependencies.", output.Output);
+        Assert.Contains("Evidence [source] needs review.", verbose.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithGraphFailure_SuppressesRelatedUnknownButPreservesCount()
+    {
+        string path = Path.Combine(_workingDirectory, "App.csproj");
+        ProjectAnalysisResult project = CreateGraphFailureProject(path);
+        var result = new DependencyAnalysisResult(
+            new ResolvedTarget(path, TargetType.Project),
+            MSBuildInstance: null,
+            AnalysisCompletion.Incomplete,
+            [project],
+            Diagnostics: []);
+
+        CommandResult output = await InvokeAsync(result);
+        CommandResult verbose = await InvokeAsync(result, "--verbose");
+
+        Assert.DoesNotContain("? Unknown Example.Package", output.Output);
+        Assert.Contains("Affects 1 project and 1 dependency finding", output.Output);
+        Assert.Contains("Unknown", output.Output);
+        Assert.Contains("? Unknown Example.Package", verbose.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithRepeatedGraphFailure_GroupsDiagnosticAndKeepsUnrelatedUnknown()
+    {
+        string firstPath = Path.Combine(_workingDirectory, "First.csproj");
+        string secondPath = Path.Combine(_workingDirectory, "Second.csproj");
+        ProjectAnalysisResult first = CreateGraphFailureProject(firstPath);
+        ProjectAnalysisResult second = CreateGraphFailureProject(secondPath);
+        DependencyDeclarationClassification unrelated = CreateClassification(
+            secondPath,
+            DependencyClassification.Unknown).Declarations.Single();
+        unrelated = unrelated with
+        {
+            Id = "Unrelated.Package",
+            Identity = unrelated.Identity with
+            {
+                CanonicalDependencyId = "UNRELATED.PACKAGE",
+                UnevaluatedInclude = "Unrelated.Package"
+            }
+        };
+        second = second with
+        {
+            Classification = second.Classification! with
+            {
+                Declarations = [.. second.Classification.Declarations, unrelated]
+            }
+        };
+        var result = new DependencyAnalysisResult(
+            new ResolvedTarget(Path.Combine(_workingDirectory, "Mixed.slnx"), TargetType.Solution),
+            MSBuildInstance: null,
+            AnalysisCompletion.Incomplete,
+            [first, second],
+            Diagnostics: []);
+
+        CommandResult output = await InvokeAsync(result);
+
+        Assert.Equal(3, output.ExitCode);
+        Assert.Contains("? Unknown Unrelated.Package", output.Output);
+        Assert.DoesNotContain("? Unknown Example.Package", output.Output);
+        Assert.Contains("Affects 2 projects and 2 dependency findings", output.Output);
+        Assert.Equal(1, output.Output.Split("DTA5002").Length - 1);
+        Assert.Matches(@"Unknown\s+3", output.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithLongDiagnostic_DoesNotWrapRedirectedOutput()
+    {
+        DependencyAnalysisResult analysis = CreateResult(AnalysisCompletion.Incomplete);
+        const string Message = "The project file referenced by the selected target was not found. " +
+            "Restore the project and verify every solution entry before trying again.";
+        ProjectAnalysisResult project = Assert.Single(analysis.Projects);
+        project = project with
+        {
+            Diagnostics =
+            [
+                new AnalysisDiagnostic(
+                    "Analysis",
+                    "DTA5003",
+                    AnalysisDiagnosticSeverity.Error,
+                    Message)
+            ]
+        };
+        analysis = analysis with { Projects = [project] };
+
+        CommandResult output = await InvokeAsync(analysis);
+
+        Assert.Contains($"DTA5003: {Message}", output.Output);
+        Assert.DoesNotContain("\u001b[", output.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithCollidingProjectNames_DisplaysRelativePaths()
+    {
+        string first = Path.Combine(_workingDirectory, "src", "App.csproj");
+        string second = Path.Combine(_workingDirectory, "tests", "App.csproj");
+        var target = new ResolvedTarget(
+            Path.Combine(_workingDirectory, "Mixed.slnx"),
+            TargetType.Solution);
+        var analysis = new DependencyAnalysisResult(
+            target,
+            MSBuildInstance: null,
+            AnalysisCompletion.Complete,
+            [
+                CreateProjectResult(first, AnalysisCompletion.Complete, null),
+                CreateProjectResult(second, AnalysisCompletion.Complete, null)
+            ],
+            Diagnostics: []);
+
+        CommandResult result = await InvokeAsync(analysis);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Verbose output enabled.", result.Output);
+        Assert.Contains(Path.Combine("src", "App.csproj"), result.Output);
+        Assert.Contains(Path.Combine("tests", "App.csproj"), result.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithCheckAndPossiblyUnused_ReturnsSuccessWithWarning()
+    {
+        DependencyAnalysisResult analysis = CreateResult(
+            AnalysisCompletion.Complete,
+            DependencyClassification.PossiblyUnused);
+
+        CommandResult result = await InvokeAsync(analysis, "--check");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("! Possibly unused Example.Package 1.0.0", result.Output);
+        Assert.Contains("not confirmed removable", result.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithCheckAndSafeToRemove_ReturnsCheckFailure()
+    {
+        DependencyAnalysisResult analysis = CreateResult(
+            AnalysisCompletion.Complete,
+            DependencyClassification.SafeToRemove);
+
+        CommandResult result = await InvokeAsync(analysis, "--check");
+
+        Assert.Equal(2, result.ExitCode);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithIncompleteAndSafeToRemove_PrefersIncompleteExitCode()
+    {
+        DependencyAnalysisResult analysis = CreateResult(
+            AnalysisCompletion.Incomplete,
+            DependencyClassification.SafeToRemove);
+
+        CommandResult result = await InvokeAsync(analysis, "--check");
+
+        Assert.Equal(3, result.ExitCode);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithCompleteUnknown_DoesNotTreatClassificationAsIncomplete()
+    {
+        DependencyAnalysisResult analysis = CreateResult(
+            AnalysisCompletion.Complete,
+            DependencyClassification.Unknown);
+
+        CommandResult result = await InvokeAsync(analysis, "--check");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("? Unknown Example.Package 1.0.0", result.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithPartialSolution_PreservesSuccessfulProjectAndReturnsIncomplete()
+    {
+        string successfulPath = Path.Combine(_workingDirectory, "App.csproj");
+        string missingPath = Path.Combine(_workingDirectory, "Missing.csproj");
+        var target = new ResolvedTarget(
+            Path.Combine(_workingDirectory, "App.slnx"),
+            TargetType.Solution);
+        ProjectAnalysisResult successful = CreateProjectResult(
+            successfulPath,
+            AnalysisCompletion.Complete,
+            DependencyClassification.Used);
+        var missing = new ProjectAnalysisResult(
+            missingPath,
+            IsSupported: true,
+            AnalysisCompletion.Failed,
+            Classification: null,
+            Diagnostics:
+            [
+                new AnalysisDiagnostic(
+                    "Analysis",
+                    "DTA5003",
+                    AnalysisDiagnosticSeverity.Error,
+                    "The project file was not found.")
+            ]);
+        var analysis = new DependencyAnalysisResult(
+            target,
+            MSBuildInstance: null,
+            AnalysisCompletion.Incomplete,
+            [successful, missing],
+            Diagnostics: []);
+
+        CommandResult result = await InvokeAsync(analysis, "--verbose");
+
+        Assert.Equal(3, result.ExitCode);
+        Assert.Contains("App.csproj", result.Output);
+        Assert.Contains("Missing", result.Output);
+        Assert.Contains("The project file was not found.", result.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithDiff_RejectsUnsupportedModeWithoutAnalysis()
+    {
+        bool invoked = false;
+
+        CommandResult result = await InvokeAsync(
+            async (_, _, _) =>
+            {
+                invoked = true;
+                await Task.Yield();
+                throw new InvalidOperationException();
+            },
+            showProgress: false,
+            "--diff");
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.False(invoked);
+        Assert.Contains("Dependency removal and diff generation are not yet supported", result.Error);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithTargetSelectionFailure_ReturnsUsageError()
+    {
+        CommandResult result = await InvokeAsync(
+            (_, _, _) => throw new TargetSelectionException("No project was found."),
+            showProgress: false);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("No project was found.", result.Error);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithUnexpectedFailure_ReturnsFatalError()
+    {
+        CommandResult result = await InvokeAsync(
+            (_, _, _) => throw new InvalidOperationException("SDK failed."),
+            showProgress: false);
+
+        Assert.Equal(4, result.ExitCode);
+        Assert.Contains("Analysis failed: SDK failed.", result.Error);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithRedirectedWriter_DoesNotPrintProgress()
+    {
+        DependencyAnalysisResult analysis = CreateResult(
+            AnalysisCompletion.Complete);
+
+        CommandResult result = await InvokeAsync(
+            (_, progress, _) =>
+            {
+                Assert.Null(progress);
+                return Task.FromResult(analysis);
+            },
+            showProgress: true);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.Error);
     }
 
     [Fact]
     public async Task InvokeAsync_WithConflictingModes_ReturnsError()
     {
-        CommandResult result = await InvokeAsync("--check", "--diff");
+        CommandResult result = await InvokeAsync(
+            CreateResult(AnalysisCompletion.Complete),
+            "--check",
+            "--diff");
 
         Assert.NotEqual(0, result.ExitCode);
-        Assert.Contains(
-            "--check and --diff cannot be used together.",
-            result.Error);
-        Assert.DoesNotContain("Running placeholder command", result.Output);
+        Assert.Contains("--check and --diff cannot be used together.", result.Error);
     }
 
     [Fact]
     public async Task InvokeAsync_WithConflictingTargets_ReturnsError()
     {
         CommandResult result = await InvokeAsync(
+            CreateResult(AnalysisCompletion.Complete),
             "--project",
             "App.csproj",
             "--solution",
             "App.slnx");
 
         Assert.NotEqual(0, result.ExitCode);
-        Assert.Contains(
-            "--project and --solution cannot be used together.",
-            result.Error);
-        Assert.DoesNotContain("Running placeholder command", result.Output);
+        Assert.Contains("--project and --solution cannot be used together.", result.Error);
     }
 
     [Fact]
     public async Task InvokeAsync_WithUnknownOption_ReturnsError()
     {
-        CommandResult result = await InvokeAsync("--unknown");
+        CommandResult result = await InvokeAsync(
+            CreateResult(AnalysisCompletion.Complete),
+            "--unknown");
 
         Assert.NotEqual(0, result.ExitCode);
-        Assert.Contains(
-            "Unrecognized command or argument '--unknown'.",
-            result.Error);
-        Assert.DoesNotContain("Running placeholder command", result.Output);
+        Assert.Contains("Unrecognized command or argument '--unknown'.", result.Error);
     }
 
-    private static async Task<CommandResult> InvokeAsync(
+    public void Dispose()
+    {
+        if (Directory.Exists(_workingDirectory))
+        {
+            Directory.Delete(_workingDirectory, recursive: true);
+        }
+    }
+
+    private Task<CommandResult> InvokeAsync(
+        DependencyAnalysisResult result,
+        params string[] arguments)
+    {
+        return InvokeAsync(
+            (_, _, _) => Task.FromResult(result),
+            showProgress: false,
+            arguments);
+    }
+
+    private async Task<CommandResult> InvokeAsync(
+        AnalysisRunner runner,
+        bool showProgress,
         params string[] arguments)
     {
         using var output = new StringWriter();
@@ -119,7 +492,10 @@ public sealed class TidyCommandTests
             Error = error
         };
 
-        int exitCode = await TidyCommand.Create()
+        int exitCode = await TidyCommand.Create(
+                runner,
+                _workingDirectory,
+                showProgress)
             .Parse(arguments)
             .InvokeAsync(configuration);
 
@@ -127,6 +503,132 @@ public sealed class TidyCommandTests
             exitCode,
             output.ToString(),
             error.ToString());
+    }
+
+    private DependencyAnalysisResult CreateResult(
+        AnalysisCompletion completion,
+        DependencyClassification? classification = null)
+    {
+        string projectPath = Path.Combine(_workingDirectory, "App.csproj");
+        var target = new ResolvedTarget(projectPath, TargetType.Project);
+        ProjectAnalysisResult project = CreateProjectResult(
+            projectPath,
+            completion,
+            classification);
+
+        return new DependencyAnalysisResult(
+            target,
+            MSBuildInstance: null,
+            completion,
+            [project],
+            Diagnostics: []);
+    }
+
+    private static ProjectAnalysisResult CreateProjectResult(
+        string projectPath,
+        AnalysisCompletion completion,
+        DependencyClassification? classification)
+    {
+        ProjectDependencyClassificationAnalysis analysis = classification is null
+            ? new ProjectDependencyClassificationAnalysis(
+                projectPath,
+                Contexts: [],
+                Declarations: [])
+            : CreateClassification(projectPath, classification.Value);
+
+        return new ProjectAnalysisResult(
+            projectPath,
+            IsSupported: true,
+            completion,
+            analysis,
+            Diagnostics: []);
+    }
+
+    private static ProjectDependencyClassificationAnalysis CreateClassification(
+        string projectPath,
+        DependencyClassification classification)
+    {
+        var context = new EvaluationContextIdentity(
+            "net10.0",
+            "Debug",
+            "AnyCPU",
+            RuntimeIdentifier: null);
+        var identity = new DependencyDeclarationIdentity(
+            DependencyType.Package,
+            "EXAMPLE.PACKAGE",
+            projectPath,
+            projectPath,
+            SourceLine: 10,
+            SourceColumn: 5,
+            "Example.Package",
+            Occurrence: 0,
+            IsReliable: true);
+        DependencyClassificationReason[] reasons =
+        [
+            new DependencyClassificationReason(
+                DependencyClassificationReasonCode.NoStaticSafeRemovalPolicy,
+                DependencyClassificationReasonKind.Blocking,
+                "Static evidence does not establish removal safety.",
+                Evidence: [])
+        ];
+        var contextResult = new ContextDependencyClassification(
+            context,
+            "Example.Package",
+            "1.0.0",
+            DependencyType.Package,
+            IsDirectDependency: true,
+            identity,
+            DependencyPresence.Present,
+            classification,
+            IsModificationAllowed: true,
+            reasons);
+        var declaration = new DependencyDeclarationClassification(
+            identity,
+            "Example.Package",
+            classification,
+            IsModificationAllowed: true,
+            [contextResult],
+            reasons);
+
+        return new ProjectDependencyClassificationAnalysis(
+            projectPath,
+            [contextResult],
+            [declaration]);
+    }
+
+    private static ProjectAnalysisResult CreateGraphFailureProject(string path)
+    {
+        ProjectAnalysisResult project = CreateProjectResult(
+            path,
+            AnalysisCompletion.Incomplete,
+            DependencyClassification.Unknown);
+        DependencyDeclarationClassification declaration = Assert.Single(project.Classification!.Declarations);
+        var missingGraph = new DependencyClassificationReason(
+            DependencyClassificationReasonCode.MissingDependencyGraph,
+            DependencyClassificationReasonKind.Blocking,
+            "No restored dependency graph matches the evaluation context.",
+            Evidence: []);
+        ContextDependencyClassification context = Assert.Single(declaration.Contexts) with
+        {
+            Reasons = [missingGraph]
+        };
+        declaration = declaration with { Contexts = [context], Reasons = [missingGraph] };
+        return project with
+        {
+            Classification = project.Classification with
+            {
+                Contexts = [context],
+                Declarations = [declaration]
+            },
+            Diagnostics =
+            [
+                new AnalysisDiagnostic(
+                    "Analysis",
+                    "DTA5002",
+                    AnalysisDiagnosticSeverity.Error,
+                    "Dependency assets could not be used. Run 'dotnet restore'.")
+            ]
+        };
     }
 
     private sealed record CommandResult(

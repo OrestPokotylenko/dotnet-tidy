@@ -115,6 +115,34 @@ public sealed class ProjectEvaluatorTests : IDisposable
     }
 
     [Fact]
+    public void Evaluate_WithRuntimeIdentifiers_PreservesIndependentAndRuntimeContexts()
+    {
+        string directory = Path.Combine(_testRoot, "RuntimeIdentifiers");
+        string projectPath = Path.Combine(directory, "RuntimeIdentifiers.csproj");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(
+            projectPath,
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <RuntimeIdentifiers>win-x64;linux-x64;win-x64</RuntimeIdentifiers>
+              </PropertyGroup>
+            </Project>
+            """);
+
+        EvaluatedProject project = ProjectEvaluator.Evaluate(projectPath);
+
+        Assert.Equal(3, project.TargetFrameworks.Count);
+        Assert.Contains(project.TargetFrameworks, framework =>
+            framework.RuntimeIdentifier is null);
+        Assert.Contains(project.TargetFrameworks, framework =>
+            framework.RuntimeIdentifier == "win-x64");
+        Assert.Contains(project.TargetFrameworks, framework =>
+            framework.RuntimeIdentifier == "linux-x64");
+    }
+
+    [Fact]
     public void Evaluate_WithCentralPackageManagement_ReturnsCentralMetadata()
     {
         string projectPath = GetProjectPath(

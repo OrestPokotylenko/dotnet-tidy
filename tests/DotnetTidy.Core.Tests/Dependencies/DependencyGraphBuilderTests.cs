@@ -22,6 +22,7 @@ public sealed class DependencyGraphBuilderTests
 
         Assert.Equal(DependencyTestData.Framework, graph.TargetFramework);
         Assert.Equal("win-x64", graph.RuntimeIdentifier);
+        Assert.Single(graph.PackageFolders);
         Assert.Equal(3, graph.Nodes.Count);
 
         DependencyNode direct =
@@ -29,6 +30,7 @@ public sealed class DependencyGraphBuilderTests
         Assert.Equal(DependencyType.Package, direct.Type);
         Assert.Equal("1.0.0", direct.Version);
         Assert.True(direct.IsDirectDependency);
+        Assert.Equal("direct.package/1.0.0", direct.PackagePath);
         Assert.True(direct.Assets.HasLibraryInventory);
         Assert.Single(direct.Assets.Compile);
         Assert.Single(direct.Assets.Analyzers);
@@ -42,6 +44,9 @@ public sealed class DependencyGraphBuilderTests
             graph.Nodes[DependencyTestData.ProjectDependency];
         Assert.Equal(DependencyType.Project, project.Type);
         Assert.True(project.IsDirectDependency);
+        Assert.EndsWith(
+            Path.Combine("Referenced", "Referenced.csproj"),
+            project.ProjectPath);
 
         DependencyEdge edge = Assert.Single(graph.Edges);
         Assert.Equal(DependencyTestData.DirectPackage, edge.SourceId);
@@ -87,12 +92,37 @@ public sealed class DependencyGraphBuilderTests
         direct.Dependencies.Add(new PackageDependency(
             "Missing.Package",
             VersionRange.Parse("1.0.0")));
+        lockFile.Libraries.Add(new LockFileLibrary
+        {
+            Name = "Missing.Package",
+            Version = NuGetVersion.Parse("1.0.0"),
+            Type = "package"
+        });
 
         InvalidDataException exception =
             Assert.Throws<InvalidDataException>(() =>
                 DependencyGraphBuilder.Build(lockFile));
 
         Assert.Contains("missing dependency 'Missing.Package'", exception.Message);
+    }
+
+    [Fact]
+    public void Build_WithFilteredTransitiveDependency_OmitsUnresolvedEdge()
+    {
+        LockFile lockFile = DependencyTestData.CreateGraphLockFile(
+            CreateProjectPath());
+        LockFileTarget target = Assert.Single(lockFile.Targets);
+        LockFileTargetLibrary direct = target.Libraries.Single(
+            library => library.Name == DependencyTestData.DirectPackage);
+        direct.Dependencies.Add(new PackageDependency(
+            "Filtered.Package",
+            VersionRange.Parse("1.0.0")));
+
+        DependencyGraph graph = Assert.Single(
+            DependencyGraphBuilder.Build(lockFile));
+
+        Assert.DoesNotContain(graph.Edges, edge =>
+            edge.TargetId == "Filtered.Package");
     }
 
     [Fact]
