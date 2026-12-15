@@ -182,6 +182,21 @@ public sealed class DependencyAnalysisCoordinatorTests
         Assert.Contains("Analysis complete", result.StandardOutput);
         Assert.Contains("No dependency files modified.", result.StandardOutput);
 
+        Dictionary<string, string> ciEnvironment = workspace.EnvironmentVariables.ToDictionary(
+            pair => pair.Key,
+            pair => pair.Value,
+            StringComparer.OrdinalIgnoreCase);
+        ciEnvironment["GITHUB_ACTIONS"] = "true";
+        ciEnvironment["CI"] = "true";
+        DotnetCommandResult ciResult = await DotnetCommand.RunAsync(
+            workspace.RootPath,
+            [typeof(TidyCommand).Assembly.Location, "--project", project.ProjectPath, "--check"],
+            ciEnvironment,
+            TestContext.Current.CancellationToken);
+        Assert.Equal(0, ciResult.ExitCode);
+        Assert.Contains("CommandLine.csproj - 1 project", ciResult.StandardOutput);
+        Assert.DoesNotContain("\u001b[", ciResult.StandardOutput);
+
         DotnetCommandResult version = await DotnetCommand.RunAsync(
             workspace.RootPath,
             [typeof(TidyCommand).Assembly.Location, "--version"],

@@ -86,6 +86,9 @@ internal static class AnalysisReporter
         });
         if (!interactive)
         {
+            // CI detection can enable ANSI even for a redirected writer.
+            console.Profile.Capabilities.Ansi = false;
+            console.Profile.Capabilities.ColorSystem = ColorSystem.NoColors;
             console.Profile.Width = 4096;
         }
 
@@ -316,7 +319,7 @@ internal static class AnalysisReporter
         }
     }
 
-    private static (string Symbol, string Color, string Label) ProjectStyle(AnalysisCompletion status, bool unicode)
+    internal static (string Symbol, string Color, string Label) ProjectStyle(AnalysisCompletion status, bool unicode)
     {
         return status switch
         {

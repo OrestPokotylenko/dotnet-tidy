@@ -6,7 +6,6 @@ using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Classification;
 using DotnetTidy.Core.Domain.Dependencies;
 using DotnetTidy.Core.Domain.Discovery;
-using Spectre.Console;
 
 namespace DotnetTidy.Cli.Tests.Commands;
 
@@ -57,27 +56,12 @@ public sealed class TidyCommandTests : IDisposable
     }
 
     [Fact]
-    public void Write_WithUnicodeTerminal_UsesUnicodeProjectSymbols()
+    public void ProjectStyle_UsesSymbolsForTerminalCapability()
     {
-        string completePath = Path.Combine(_workingDirectory, "Complete.csproj");
-        string failedPath = Path.Combine(_workingDirectory, "Failed.csproj");
-        var result = new DependencyAnalysisResult(
-            new ResolvedTarget(Path.Combine(_workingDirectory, "Mixed.slnx"), TargetType.Solution),
-            MSBuildInstance: null,
-            AnalysisCompletion.Incomplete,
-            [
-                CreateProjectResult(completePath, AnalysisCompletion.Complete, null),
-                CreateProjectResult(failedPath, AnalysisCompletion.Failed, null)
-            ],
-            Diagnostics: []);
-        using var writer = new StringWriter();
-        IAnsiConsole console = AnalysisReporter.CreateConsole(writer, interactive: true);
-        console.Profile.Capabilities.Unicode = true;
-
-        AnalysisReporter.Write(result, console, _workingDirectory, verbose: false);
-
-        Assert.Contains("✓ Complete", writer.ToString());
-        Assert.Contains("✗ Failed", writer.ToString());
+        Assert.Equal("✓", AnalysisReporter.ProjectStyle(AnalysisCompletion.Complete, unicode: true).Symbol);
+        Assert.Equal("✗", AnalysisReporter.ProjectStyle(AnalysisCompletion.Failed, unicode: true).Symbol);
+        Assert.Equal("+", AnalysisReporter.ProjectStyle(AnalysisCompletion.Complete, unicode: false).Symbol);
+        Assert.Equal("x", AnalysisReporter.ProjectStyle(AnalysisCompletion.Failed, unicode: false).Symbol);
     }
 
     [Theory]
