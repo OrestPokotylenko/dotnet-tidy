@@ -1,3 +1,5 @@
+using DotnetTidy.Cli.Execution;
+
 namespace DotnetTidy.Cli.Options;
 
 internal sealed record TidyOptions(
@@ -5,4 +7,11 @@ internal sealed record TidyOptions(
     bool Diff,
     string? Project,
     string? Solution,
-    bool Verbose);
+    bool Verbose)
+{
+    public ExecutionMode Mode => Check
+        ? ExecutionMode.Check
+        : Diff
+            ? ExecutionMode.Diff
+            : ExecutionMode.Analyze;
+}

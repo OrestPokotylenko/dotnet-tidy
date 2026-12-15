@@ -37,7 +37,7 @@ internal static class DependencyUsageAggregator
             evaluation.Configuration,
             evaluation.Platform,
             evaluation.RuntimeIdentifier,
-            assemblyUsage.Status,
+            CombineStatus(assemblyUsage.Status, mappings.Status),
             [.. dependencies
                 .OrderBy(dependency => dependency.Type)
                 .ThenBy(dependency => dependency.Id, StringComparer.Ordinal)],
@@ -46,6 +46,22 @@ internal static class DependencyUsageAggregator
                 .. assemblyUsage.Diagnostics,
                 .. mappings.Diagnostics
             ]));
+    }
+
+    private static AnalysisStatus CombineStatus(
+        AnalysisStatus assemblyUsageStatus,
+        AnalysisStatus mappingStatus)
+    {
+        if (assemblyUsageStatus == AnalysisStatus.Failed ||
+            mappingStatus == AnalysisStatus.Failed)
+        {
+            return AnalysisStatus.Failed;
+        }
+
+        return assemblyUsageStatus == AnalysisStatus.Success &&
+               mappingStatus == AnalysisStatus.Success
+            ? AnalysisStatus.Success
+            : AnalysisStatus.Incomplete;
     }
 
     private static DependencyUsage AggregateDependency(

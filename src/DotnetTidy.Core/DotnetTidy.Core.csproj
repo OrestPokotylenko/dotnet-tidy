@@ -1,6 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <InternalsVisibleTo Include="DotnetTidy.Cli" />
+    <InternalsVisibleTo Include="DotnetTidy.Cli.Tests" />
     <InternalsVisibleTo Include="DotnetTidy.IntegrationTests" />
     <InternalsVisibleTo Include="DotnetTidy.Core.Tests" />
   </ItemGroup>

@@ -12,6 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\DotnetTidy.Cli\DotnetTidy.Cli.csproj" />
     <ProjectReference Include="..\..\src\DotnetTidy.Core\DotnetTidy.Core.csproj" />
   </ItemGroup>
 
