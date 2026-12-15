@@ -44,6 +44,17 @@ internal static class DependencyGraphBuilder
 
         List<DependencyEdge> edges = [];
 
+        HashSet<string> targetLibraryIds = target.Libraries
+            .Select(library => library.Name)
+            .OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        HashSet<string> resolvedPackageIds = lockFile.Libraries
+            .Where(library => GetDependencyType(library.Type) == DependencyType.Package)
+            .Select(library => library.Name)
+            .OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         ILookup<string, LockFileLibrary> libraries = lockFile.Libraries.ToLookup(
             library => library.Name,
             StringComparer.OrdinalIgnoreCase);
@@ -100,6 +111,22 @@ internal static class DependencyGraphBuilder
 
             foreach (PackageDependency dependency in library.Dependencies)
             {
+                // NuGet can retain a package's declared dependency after the
+                // dependency itself has been excluded from this restore graph.
+                // Only resolved libraries are edges in the graph we analyze.
+                if (!targetLibraryIds.Contains(dependency.Id))
+                {
+                    if (directPackageIds.Contains(dependency.Id) ||
+                        (lockFile.Targets.Count == 1 &&
+                         resolvedPackageIds.Contains(dependency.Id)))
+                    {
+                        throw new InvalidDataException(
+                            $"Dependency '{id}' references missing dependency '{dependency.Id}'.");
+                    }
+
+                    continue;
+                }
+
                 edges.Add(new DependencyEdge(
                     SourceId: id,
                     TargetId: dependency.Id,

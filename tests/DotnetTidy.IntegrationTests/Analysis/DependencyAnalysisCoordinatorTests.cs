@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using DotnetTidy.Cli.Commands;
 using DotnetTidy.Core.Analysis;
@@ -11,6 +12,64 @@ namespace DotnetTidy.IntegrationTests.Analysis;
 [Collection(MSBuildIntegrationCollectionDefinition.Name)]
 public sealed class DependencyAnalysisCoordinatorTests
 {
+    [Fact]
+    public async Task AnalyzeAsync_WithIncompleteResolvedPackageInventory_ReportsDta5002()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        const string PackageId = "DotnetTidy.Integration.CorruptTarget";
+        const string ParentId = "DotnetTidy.Integration.CorruptParent";
+        TemporaryProject package = TemporaryProject.CreatePackageProject(
+            workspace.RootPath, PackageId, "1.0.0");
+        await workspace.CreatePackageAsync(package,
+            TestContext.Current.CancellationToken);
+        XDocument parentDocument = new(
+            new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
+                new XElement("PropertyGroup",
+                    new XElement("TargetFramework", "net10.0"),
+                    new XElement("PackageId", ParentId),
+                    new XElement("PackageVersion", "1.0.0"),
+                    new XElement("Authors", "DotnetTidy"),
+                    new XElement("Description", "Corrupt graph fixture."),
+                    new XElement("NuGetAudit", "false")),
+                new XElement("ItemGroup",
+                    new XElement("PackageReference",
+                        new XAttribute("Include", PackageId),
+                        new XAttribute("Version", "1.0.0")))));
+        TemporaryProject parent = TemporaryProject.Create(
+            workspace.RootPath, "CorruptParent", parentDocument,
+            new Dictionary<string, string>
+            {
+                ["Marker.cs"] = "namespace CorruptParent; public sealed class Marker { }"
+            });
+        await workspace.CreatePackageAsync(parent,
+            TestContext.Current.CancellationToken);
+        TemporaryProject consumer = TemporaryProject.CreateConsumerProject(
+            workspace.RootPath, ParentId, "1.0.0");
+        await RestoreAsync(workspace, consumer);
+
+        JsonNode assets = JsonNode.Parse(
+            await File.ReadAllTextAsync(consumer.AssetsFilePath,
+                TestContext.Current.CancellationToken))!;
+        JsonObject target = (JsonObject)assets["targets"]!["net10.0"]!;
+        Assert.True(target.Remove($"{PackageId}/1.0.0"));
+        await File.WriteAllTextAsync(consumer.AssetsFilePath,
+            assets.ToJsonString(), TestContext.Current.CancellationToken);
+
+        DependencyAnalysisResult result = await DependencyAnalysisCoordinator.AnalyzeAsync(
+            new DependencyAnalysisRequest(workspace.RootPath,
+                ProjectPath: consumer.ProjectPath),
+            progress: null, TestContext.Current.CancellationToken);
+
+        ProjectAnalysisResult projectResult = Assert.Single(result.Projects);
+        Assert.Equal(AnalysisCompletion.Incomplete, projectResult.Completion);
+        Assert.Contains(projectResult.Diagnostics, diagnostic =>
+            diagnostic.Id == "DTA5002");
+        ProjectDependencyClassificationAnalysis classification = Assert.IsType<
+            ProjectDependencyClassificationAnalysis>(projectResult.Classification);
+        Assert.DoesNotContain(classification.Declarations,
+            declaration => declaration.Classification ==
+                DependencyClassification.SafeToRemove);
+    }
     [Fact]
     public async Task AnalyzeAsync_WithPartialSolution_PreservesSuccessfulProject()
     {

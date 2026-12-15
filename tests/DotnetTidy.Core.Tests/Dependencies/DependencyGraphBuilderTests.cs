@@ -92,12 +92,37 @@ public sealed class DependencyGraphBuilderTests
         direct.Dependencies.Add(new PackageDependency(
             "Missing.Package",
             VersionRange.Parse("1.0.0")));
+        lockFile.Libraries.Add(new LockFileLibrary
+        {
+            Name = "Missing.Package",
+            Version = NuGetVersion.Parse("1.0.0"),
+            Type = "package"
+        });
 
         InvalidDataException exception =
             Assert.Throws<InvalidDataException>(() =>
                 DependencyGraphBuilder.Build(lockFile));
 
         Assert.Contains("missing dependency 'Missing.Package'", exception.Message);
+    }
+
+    [Fact]
+    public void Build_WithFilteredTransitiveDependency_OmitsUnresolvedEdge()
+    {
+        LockFile lockFile = DependencyTestData.CreateGraphLockFile(
+            CreateProjectPath());
+        LockFileTarget target = Assert.Single(lockFile.Targets);
+        LockFileTargetLibrary direct = target.Libraries.Single(
+            library => library.Name == DependencyTestData.DirectPackage);
+        direct.Dependencies.Add(new PackageDependency(
+            "Filtered.Package",
+            VersionRange.Parse("1.0.0")));
+
+        DependencyGraph graph = Assert.Single(
+            DependencyGraphBuilder.Build(lockFile));
+
+        Assert.DoesNotContain(graph.Edges, edge =>
+            edge.TargetId == "Filtered.Package");
     }
 
     [Fact]
