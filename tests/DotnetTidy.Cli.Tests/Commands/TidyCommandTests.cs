@@ -30,7 +30,7 @@ public sealed class TidyCommandTests : IDisposable
         CommandResult result = await InvokeAsync(analysis);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("DotnetTidy 0.1.0", result.Output);
+        Assert.Contains($"DotnetTidy {AnalysisReporter.GetVersion()}", result.Output);
         Assert.Contains("App.csproj - 1 project", result.Output);
         Assert.Contains("Used", result.Output);
         Assert.Contains("Possibly unused", result.Output);
@@ -40,7 +40,7 @@ public sealed class TidyCommandTests : IDisposable
         Assert.DoesNotContain("\u001b[", result.Output);
         Assert.DoesNotContain("Ignored", result.Output);
         Assert.DoesNotContain("Safe to remove", result.Output);
-        Assert.True(result.Output.IndexOf("DotnetTidy 0.1.0", StringComparison.Ordinal) <
+        Assert.True(result.Output.IndexOf($"DotnetTidy {AnalysisReporter.GetVersion()}", StringComparison.Ordinal) <
             result.Output.IndexOf("App.csproj - 1 project", StringComparison.Ordinal));
         Assert.True(result.Output.IndexOf("App.csproj - 1 project", StringComparison.Ordinal) <
             result.Output.IndexOf("Summary", StringComparison.Ordinal));
@@ -51,7 +51,7 @@ public sealed class TidyCommandTests : IDisposable
     {
         CommandResult report = await InvokeAsync(CreateResult(AnalysisCompletion.Complete));
 
-        Assert.Equal("0.1.0", AnalysisReporter.GetVersion());
+        Assert.StartsWith("0.1.0-alpha.", AnalysisReporter.GetVersion());
         Assert.Contains($"DotnetTidy {AnalysisReporter.GetVersion()}", report.Output);
     }
 

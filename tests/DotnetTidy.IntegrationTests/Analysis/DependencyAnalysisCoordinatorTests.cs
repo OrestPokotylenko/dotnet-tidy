@@ -262,7 +262,7 @@ public sealed class DependencyAnalysisCoordinatorTests
             workspace.EnvironmentVariables,
             TestContext.Current.CancellationToken);
         Assert.Equal(0, version.ExitCode);
-        Assert.Equal("0.1.0", version.StandardOutput.Trim());
+        Assert.StartsWith($"DotnetTidy {version.StandardOutput.Trim()}", result.StandardOutput);
     }
 
     [Fact]

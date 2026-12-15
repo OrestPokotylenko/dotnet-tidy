@@ -5,9 +5,6 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>dotnet-tidy</ToolCommandName>
     <PackageId>DotnetTidy</PackageId>
-    <Version>0.1.0</Version>
-    <InformationalVersion>$(Version)</InformationalVersion>
-    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Authors>Orest Pokotylenko</Authors>
     <Description>A safety-first dependency hygiene tool for .NET.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
