@@ -13,7 +13,7 @@ Build and install the tool from a local package:
 
 ```shell
 dotnet pack src/DotnetTidy.Cli/DotnetTidy.Cli.csproj -c Release -o artifacts/package
-dotnet tool install --global DotnetTidy --add-source artifacts/package --version 0.1.0
+dotnet tool install --global DotnetTidy --add-source artifacts/package --version <version-from-package-filename>
 ```
 
 For local development, the CLI can also be run directly:
@@ -55,7 +55,7 @@ Interactive terminals use color and symbols where supported. Redirected output
 uses plain text with ASCII-compatible status markers. `NO_COLOR` suppresses color.
 
 ```text
-DotnetTidy 0.1.0
+DotnetTidy 0.1.0-alpha.1
 
 App.slnx - 2 projects
 
@@ -156,3 +156,10 @@ dotnet test tests/DotnetTidy.IntegrationTests/DotnetTidy.IntegrationTests.csproj
 ```
 
 Licensed under the MIT License.
+
+## Releases
+
+See [the maintainer release guide](docs/releases.md) for version calculation,
+tagging, validation-only runs, publishing, and recovery. Public prereleases can
+be installed with `dotnet tool install --global DotnetTidy --prerelease` and
+updated with `dotnet tool update --global DotnetTidy --prerelease`.

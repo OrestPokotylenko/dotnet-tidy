@@ -1,4 +1,3 @@
-using System.Reflection;
 using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Classification;
 using DotnetTidy.Core.Domain.Dependencies;
@@ -68,9 +67,7 @@ internal static class AnalysisReporter
 
     internal static string GetVersion()
     {
-        return typeof(AnalysisReporter).Assembly
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
-            .InformationalVersion ?? "0.1.0";
+        return ThisAssembly.NuGetPackageVersion;
     }
 
     internal static IAnsiConsole CreateConsole(TextWriter writer, bool interactive)
