@@ -310,6 +310,15 @@ internal static class DependencyAnalysisCoordinator
             AssetsFileValidator.Validate(lockFile, project);
             return DependencyGraphBuilder.Build(lockFile);
         }
+        catch (FileNotFoundException exception) when (
+            PathUtilities.Comparer.Equals(exception.FileName, assetsFiles[0]))
+        {
+            diagnostics.Add(CreateCoordinatorDiagnostic(
+                "DTA5004",
+                AnalysisDiagnosticSeverity.Error,
+                $"Dependency assets file was not found: {assetsFiles[0]}. Run 'dotnet restore'."));
+            return [];
+        }
         catch (Exception exception) when (exception is
             IOException or
             InvalidDataException or
