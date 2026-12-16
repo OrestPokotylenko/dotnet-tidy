@@ -33,22 +33,42 @@ internal static class AnalysisReporter
             $"{(unicode ? "·" : "-")} {result.Projects.Count} " +
             (result.Projects.Count == 1 ? "project" : "projects"));
 
+        int missingAssetsProjects = result.Projects.Count(project =>
+            project.Diagnostics.Any(diagnostic => diagnostic.Id == "DTA5004"));
+        bool allAssetsMissing = missingAssetsProjects == result.Projects.Count;
         Dictionary<string, string> names = GetProjectNames(result.Projects, workingDirectory);
         int nameWidth = names.Values.Max(name => name.Length);
         console.WriteLine();
-        foreach (ProjectAnalysisResult project in result.Projects)
+        if (missingAssetsProjects > 0)
         {
-            (string symbol, string color, string label) = ProjectStyle(project.Completion, unicode);
-            string name = names[project.ProjectPath];
-            console.MarkupLine($"  [{color}]{symbol}[/] {Markup.Escape(name.PadRight(nameWidth))}  " +
-                $"[{color}]{label}[/]");
-            if (!verbose)
+            console.MarkupLine("[yellow]! Dependency restore required[/]");
+            console.WriteLine();
+            string scope = allAssetsMissing
+                ? $"all {missingAssetsProjects} {(missingAssetsProjects == 1 ? "project" : "projects")}"
+                : $"{missingAssetsProjects} of {result.Projects.Count} projects";
+            console.MarkupLine($"Dependency assets are missing for {scope}.");
+            console.MarkupLine("Run 'dotnet restore' before analyzing the " +
+                (result.Target.Type == DotnetTidy.Core.Domain.Discovery.TargetType.Solution
+                    ? "solution." : "project."));
+            console.WriteLine();
+        }
+
+        if (!allAssetsMissing || verbose)
+        {
+            foreach (ProjectAnalysisResult project in result.Projects)
             {
-                WriteFindings(console, project, unicode);
+                (string symbol, string color, string label) = ProjectStyle(project.Completion, unicode);
+                string name = names[project.ProjectPath];
+                console.MarkupLine($"  [{color}]{symbol}[/] {Markup.Escape(name.PadRight(nameWidth))}  " +
+                    $"[{color}]{label}[/]");
+                if (!verbose)
+                {
+                    WriteFindings(console, project, unicode);
+                }
             }
         }
 
-        WriteDiagnostics(console, result.Projects, names, verbose);
+        WriteDiagnostics(console, result.Projects, names, verbose, missingAssetsProjects > 0);
         WriteSummary(console, result, unicode);
 
         if (verbose)
@@ -156,10 +176,12 @@ internal static class AnalysisReporter
         IAnsiConsole console,
         IReadOnlyList<ProjectAnalysisResult> projects,
         Dictionary<string, string> names,
-        bool verbose)
+        bool verbose,
+        bool restoreMessageShown)
     {
         var diagnostics = projects.SelectMany(project => project.Diagnostics
-                .Where(diagnostic => diagnostic.Severity != AnalysisDiagnosticSeverity.Info)
+                .Where(diagnostic => diagnostic.Severity != AnalysisDiagnosticSeverity.Info &&
+                    (verbose || !restoreMessageShown || diagnostic.Id != "DTA5004"))
                 .Select(diagnostic => (Project: project, Diagnostic: diagnostic)))
             .GroupBy(item => new { item.Diagnostic.Severity, item.Diagnostic.Id, item.Diagnostic.Message })
             .OrderBy(group => group.Key.Severity)
@@ -191,7 +213,7 @@ internal static class AnalysisReporter
             string[] affected = [.. group.Select(item => names[item.Project.ProjectPath])
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(name => name, StringComparer.Ordinal)];
-            int suppressed = verbose || group.Key.Id is not ("DTA5001" or "DTA5002") ? 0 : group
+            int suppressed = verbose || group.Key.Id is not ("DTA5001" or "DTA5002" or "DTA5004") ? 0 : group
                 .Select(item => item.Project)
                 .DistinctBy(project => project.ProjectPath)
                 .Sum(project => IsGraphFailure(project) ?
@@ -250,7 +272,7 @@ internal static class AnalysisReporter
     private static bool IsGraphFailure(ProjectAnalysisResult project)
     {
         return project.Diagnostics.Any(diagnostic =>
-            diagnostic.Id is "DTA5001" or "DTA5002");
+            diagnostic.Id is "DTA5001" or "DTA5002" or "DTA5004");
     }
 
     private static bool IsSuppressedUnknown(

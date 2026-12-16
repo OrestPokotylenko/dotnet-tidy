@@ -13,6 +13,109 @@ namespace DotnetTidy.IntegrationTests.Analysis;
 public sealed class DependencyAnalysisCoordinatorTests
 {
     [Fact]
+    public async Task AnalyzeAsync_WithMissingAssets_ReportsRestoreRequiredAndRecoversAfterRestore()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        TemporaryProject project = CreateProject(workspace, "Unrestored", "namespace Unrestored; internal sealed class Value { }");
+
+        DependencyAnalysisResult missing = await DependencyAnalysisCoordinator.AnalyzeAsync(
+            new DependencyAnalysisRequest(workspace.RootPath, ProjectPath: project.ProjectPath),
+            progress: null, TestContext.Current.CancellationToken);
+
+        ProjectAnalysisResult affected = Assert.Single(missing.Projects);
+        Assert.Equal(AnalysisCompletion.Incomplete, affected.Completion);
+        Assert.Contains(affected.Diagnostics, diagnostic => diagnostic.Id == "DTA5004");
+
+        await RestoreAsync(workspace, project);
+        DependencyAnalysisResult restored = await DependencyAnalysisCoordinator.AnalyzeAsync(
+            new DependencyAnalysisRequest(workspace.RootPath, ProjectPath: project.ProjectPath),
+            progress: null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnalysisCompletion.Complete, Assert.Single(restored.Projects).Completion);
+        Assert.DoesNotContain(restored.Projects.SelectMany(item => item.Diagnostics),
+            diagnostic => diagnostic.Id == "DTA5004");
+    }
+
+    [Fact]
+    public async Task AnalyzeAsync_WithMixedRestoreState_PreservesCompleteProject()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        TemporaryProject restored = CreateProject(workspace, "Restored", "namespace Restored; internal sealed class Value { }");
+        TemporaryProject unrestored = CreateProject(workspace, "Unrestored", "namespace Unrestored; internal sealed class Value { }");
+        await RestoreAsync(workspace, restored);
+        string solutionPath = Path.Combine(workspace.RootPath, "MixedRestore.slnx");
+        WriteSolution(solutionPath, restored.ProjectPath, unrestored.ProjectPath);
+
+        DependencyAnalysisResult result = await DependencyAnalysisCoordinator.AnalyzeAsync(
+            new DependencyAnalysisRequest(workspace.RootPath, SolutionPath: solutionPath),
+            progress: null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnalysisCompletion.Incomplete, result.Completion);
+        Assert.Equal(AnalysisCompletion.Complete,
+            Assert.Single(result.Projects, item => item.ProjectPath == restored.ProjectPath).Completion);
+        ProjectAnalysisResult affected = Assert.Single(result.Projects,
+            item => item.ProjectPath == unrestored.ProjectPath);
+        Assert.Equal(AnalysisCompletion.Incomplete, affected.Completion);
+        Assert.Contains(affected.Diagnostics, diagnostic => diagnostic.Id == "DTA5004");
+    }
+
+    [Fact]
+    public async Task CommandLine_WithAllProjectsUnrestored_ReportsRestoreAndSucceedsAfterRestore()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        TemporaryProject first = CreateProject(workspace, "FirstUnrestored", "namespace FirstUnrestored; internal sealed class Value { }");
+        TemporaryProject second = CreateProject(workspace, "SecondUnrestored", "namespace SecondUnrestored; internal sealed class Value { }");
+        string solutionPath = Path.Combine(workspace.RootPath, "Unrestored.slnx");
+        WriteSolution(solutionPath, first.ProjectPath, second.ProjectPath);
+
+        DotnetCommandResult missing = await DotnetCommand.RunAsync(
+            workspace.RootPath,
+            [typeof(TidyCommand).Assembly.Location, "--solution", solutionPath, "--check"],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+        DotnetCommandResult verbose = await DotnetCommand.RunAsync(
+            workspace.RootPath,
+            [typeof(TidyCommand).Assembly.Location, "--solution", solutionPath, "--verbose"],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, missing.ExitCode);
+        Assert.Contains("missing for all 2 projects", missing.StandardOutput);
+        Assert.Contains("0/2 projects complete", missing.StandardOutput);
+        Assert.DoesNotContain("DTA5004", missing.StandardOutput);
+        Assert.DoesNotContain("\u001b[", missing.StandardOutput);
+        Assert.Contains("DTA5004", verbose.StandardOutput);
+        Assert.Equal(3, verbose.ExitCode);
+
+        await RestoreAsync(workspace, first);
+        await RestoreAsync(workspace, second);
+        DotnetCommandResult restored = await DotnetCommand.RunAsync(
+            workspace.RootPath,
+            [typeof(TidyCommand).Assembly.Location, "--solution", solutionPath, "--check"],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, restored.ExitCode);
+        Assert.Contains("Analysis complete", restored.StandardOutput);
+    }
+
+    [Fact]
+    public async Task AnalyzeAsync_WithInvalidAssets_DoesNotReportMissingAssets()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        TemporaryProject project = CreateProject(workspace, "InvalidAssets", "namespace InvalidAssets; internal sealed class Value { }");
+        Directory.CreateDirectory(Path.GetDirectoryName(project.AssetsFilePath)!);
+        await File.WriteAllTextAsync(project.AssetsFilePath, "not valid json",
+            TestContext.Current.CancellationToken);
+
+        DependencyAnalysisResult result = await DependencyAnalysisCoordinator.AnalyzeAsync(
+            new DependencyAnalysisRequest(workspace.RootPath, ProjectPath: project.ProjectPath),
+            progress: null, TestContext.Current.CancellationToken);
+
+        ProjectAnalysisResult affected = Assert.Single(result.Projects);
+        Assert.Equal(AnalysisCompletion.Incomplete, affected.Completion);
+        Assert.Contains(affected.Diagnostics, diagnostic => diagnostic.Id == "DTA5002");
+        Assert.DoesNotContain(affected.Diagnostics, diagnostic => diagnostic.Id == "DTA5004");
+    }
+
+    [Fact]
     public async Task AnalyzeAsync_WithIncompleteResolvedPackageInventory_ReportsDta5002()
     {
         using TemporaryDotnetWorkspace workspace = new();

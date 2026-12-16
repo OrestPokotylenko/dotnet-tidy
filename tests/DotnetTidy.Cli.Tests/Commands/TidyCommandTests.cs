@@ -11,6 +11,66 @@ namespace DotnetTidy.Cli.Tests.Commands;
 
 public sealed class TidyCommandTests : IDisposable
 {
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task InvokeAsync_WhenAllAssetsMissing_ShowsFocusedRestoreMessage(int projectCount)
+    {
+        ProjectAnalysisResult[] projects = [.. Enumerable.Range(1, projectCount)
+            .Select(index => CreateGraphFailureProject(Path.Combine(_workingDirectory, $"App{index}.csproj")) with
+            {
+                Diagnostics = [new AnalysisDiagnostic("Analysis", "DTA5004",
+                    AnalysisDiagnosticSeverity.Error, "Dependency assets file was not found. Run 'dotnet restore'.")]
+            })];
+        string targetPath = projectCount == 1 ? projects[0].ProjectPath :
+            Path.Combine(_workingDirectory, "AllMissing.slnx");
+        var result = new DependencyAnalysisResult(
+            new ResolvedTarget(targetPath, projectCount == 1 ? TargetType.Project : TargetType.Solution),
+            MSBuildInstance: null, AnalysisCompletion.Incomplete, projects, Diagnostics: []);
+
+        CommandResult normal = await InvokeAsync(result);
+        CommandResult verbose = await InvokeAsync(result, "--verbose");
+
+        Assert.Equal(3, normal.ExitCode);
+        Assert.Contains("Dependency restore required", normal.Output);
+        Assert.Contains($"missing for all {projectCount} project", normal.Output);
+        Assert.Contains($"0/{projectCount} projects complete", normal.Output);
+        Assert.Matches($@"Unknown\s+{projectCount}", normal.Output);
+        Assert.DoesNotContain("DTA5004", normal.Output);
+        Assert.DoesNotContain("  Incomplete", normal.Output);
+        Assert.DoesNotContain("\u001b[", normal.Output);
+        Assert.Contains("DTA5004", verbose.Output);
+        Assert.Contains("Incomplete", verbose.Output);
+        Assert.Equal(3, verbose.ExitCode);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithPartialMissingAssets_PreservesSuccessfulProject()
+    {
+        ProjectAnalysisResult affected = CreateGraphFailureProject(
+            Path.Combine(_workingDirectory, "Missing.csproj")) with
+        {
+            Diagnostics = [new AnalysisDiagnostic("Analysis", "DTA5004",
+                AnalysisDiagnosticSeverity.Error, "Dependency assets file was not found. Run 'dotnet restore'.")]
+        };
+        ProjectAnalysisResult complete = CreateProjectResult(
+            Path.Combine(_workingDirectory, "Complete.csproj"),
+            AnalysisCompletion.Complete, DependencyClassification.Used);
+        var result = new DependencyAnalysisResult(
+            new ResolvedTarget(Path.Combine(_workingDirectory, "Mixed.slnx"), TargetType.Solution),
+            MSBuildInstance: null, AnalysisCompletion.Incomplete,
+            [affected, complete], Diagnostics: []);
+
+        CommandResult report = await InvokeAsync(result);
+
+        Assert.Equal(3, report.ExitCode);
+        Assert.Contains("missing for 1 of 2 projects", report.Output);
+        Assert.Contains("Complete", report.Output);
+        Assert.Matches(@"Used\s+1", report.Output);
+        Assert.Matches(@"Unknown\s+1", report.Output);
+        Assert.DoesNotContain("DTA5004", report.Output);
+    }
+
     private readonly string _workingDirectory = Path.Combine(
         Path.GetTempPath(),
         "DotnetTidy.Cli.Tests",
