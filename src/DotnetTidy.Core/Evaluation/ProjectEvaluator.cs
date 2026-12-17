@@ -1,4 +1,5 @@
 using DotnetTidy.Core.Domain.Evaluation;
+using DotnetTidy.Core.IO;
 using Microsoft.Build.Evaluation;
 
 namespace DotnetTidy.Core.Evaluation;
@@ -107,7 +108,12 @@ internal static class ProjectEvaluator
             PackageReferences: GetPackageReferences(project),
             ProjectReferences: GetProjectReferences(project),
             AssemblyReferences: GetAssemblyReferences(project),
-            CentralPackageVersions: GetCentralPackageVersions(project));
+            CentralPackageVersions: GetCentralPackageVersions(project),
+            ImportedFiles: [.. project.Imports
+                .Select(import => import.ImportedProject.FullPath)
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Distinct(PathUtilities.Comparer)
+                .OrderBy(path => path, StringComparer.Ordinal)]);
     }
 
     private static string[] GetRuntimeIdentifiers(Project project)

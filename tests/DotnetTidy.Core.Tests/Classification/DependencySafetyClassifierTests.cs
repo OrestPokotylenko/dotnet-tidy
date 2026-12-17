@@ -35,6 +35,71 @@ public sealed class DependencySafetyClassifierTests
     }
 
     [Fact]
+    public void Classify_WithObservedMsBuildParticipation_ReturnsUsed()
+    {
+        EvaluatedTargetFramework evaluation = CreateEvaluation(
+            [CreatePackageReference("Tooling.Package")]);
+        DependencyNode node = CreateNode("Tooling.Package", isDirect: true);
+        DependencyUsage usage = CreateUsage(
+            node,
+            DependencyUsageStatus.NotApplicable) with
+        {
+            ParticipationEvidence =
+            [
+                new DependencyParticipationEvidence(
+                    DependencyParticipationKind.MsBuildImport,
+                    "build/Tooling.Package.targets",
+                    "The package asset was imported during MSBuild evaluation.")
+            ]
+        };
+
+        DependencyDeclarationClassification declaration = Assert.Single(
+            Classify(
+                [evaluation],
+                [CreateGraph(evaluation, [node])],
+                [CreateFrameworkUsage(evaluation, [usage])]).Declarations);
+
+        Assert.Equal(DependencyClassification.Used, declaration.Classification);
+        AssertReason(
+            declaration,
+            DependencyClassificationReasonCode.MsBuildParticipationObserved);
+    }
+
+    [Fact]
+    public void Classify_WithObservedParticipationButIncompleteUsage_RemainsUnknown()
+    {
+        EvaluatedTargetFramework evaluation = CreateEvaluation(
+            [CreatePackageReference("Tooling.Package")]);
+        DependencyNode node = CreateNode("Tooling.Package", isDirect: true);
+        DependencyUsage usage = CreateUsage(
+            node,
+            DependencyUsageStatus.Unknown) with
+        {
+            ParticipationEvidence =
+            [
+                new DependencyParticipationEvidence(
+                    DependencyParticipationKind.MsBuildImport,
+                    "build/Tooling.Package.targets",
+                    "The package asset was imported during MSBuild evaluation.")
+            ]
+        };
+
+        DependencyDeclarationClassification declaration = Assert.Single(
+            Classify(
+                [evaluation],
+                [CreateGraph(evaluation, [node])],
+                [CreateFrameworkUsage(
+                    evaluation,
+                    [usage],
+                    AnalysisStatus.Incomplete)]).Declarations);
+
+        Assert.Equal(DependencyClassification.Unknown, declaration.Classification);
+        AssertReason(
+            declaration,
+            DependencyClassificationReasonCode.IncompleteAnalysis);
+    }
+
+    [Fact]
     public void Classify_WithOnlyKnownPathToUsedTransitiveDependency_ReturnsUsed()
     {
         EvaluatedTargetFramework evaluation = CreateEvaluation(

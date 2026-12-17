@@ -83,6 +83,78 @@ public sealed class DependencyUsageAggregatorTests : IDisposable
     }
 
     [Fact]
+    public void Aggregate_WithImportedBuildAsset_RecordsPositiveParticipation()
+    {
+        string asset = "build/Tooling.Package.targets";
+        string assetPath = CreatePackageFile("tooling.package", asset);
+        DependencyGraph graph = CreateGraph(
+        [
+            CreatePackageWithAssets(
+                "Tooling.Package",
+                "tooling.package/1.0.0",
+                compile: [],
+                build: [asset])
+        ]);
+        EvaluatedTargetFramework evaluation = CreateEvaluation() with
+        {
+            ImportedFiles = [assetPath]
+        };
+        FrameworkUsageAnalysis usage = CreateUsage([]);
+        FrameworkAssemblyMappingAnalysis mappings = AssemblyDependencyMapper.Map(
+            evaluation,
+            graph,
+            usage,
+            CreateReferences(),
+            TestContext.Current.CancellationToken);
+
+        DependencyUsage dependency = Assert.Single(
+            DependencyUsageAggregator.Aggregate(
+                evaluation,
+                graph,
+                usage,
+                mappings,
+                TestContext.Current.CancellationToken).Dependencies);
+
+        Assert.Equal(DependencyUsageStatus.Used, dependency.Status);
+        DependencyParticipationEvidence evidence = Assert.Single(
+            dependency.ParticipationEvidence!);
+        Assert.Equal(DependencyParticipationKind.MsBuildImport, evidence.Kind);
+        Assert.Equal(asset, evidence.AssetPath);
+    }
+
+    [Fact]
+    public void Aggregate_WithBuildAssetPresenceOnly_DoesNotPromoteUsage()
+    {
+        DependencyGraph graph = CreateGraph(
+        [
+            CreatePackageWithAssets(
+                "Tooling.Package",
+                "tooling.package/1.0.0",
+                compile: [],
+                build: ["build/Tooling.Package.targets"])
+        ]);
+        EvaluatedTargetFramework evaluation = CreateEvaluation();
+        FrameworkUsageAnalysis usage = CreateUsage([]);
+        FrameworkAssemblyMappingAnalysis mappings = AssemblyDependencyMapper.Map(
+            evaluation,
+            graph,
+            usage,
+            CreateReferences(),
+            TestContext.Current.CancellationToken);
+
+        DependencyUsage dependency = Assert.Single(
+            DependencyUsageAggregator.Aggregate(
+                evaluation,
+                graph,
+                usage,
+                mappings,
+                TestContext.Current.CancellationToken).Dependencies);
+
+        Assert.Equal(DependencyUsageStatus.NotApplicable, dependency.Status);
+        Assert.Empty(dependency.ParticipationEvidence!);
+    }
+
+    [Fact]
     public void Aggregate_WithUsedTransitiveDependency_DoesNotMarkParentUsed()
     {
         string parentPath = CreateAsset("parent.package", "Parent.dll");
@@ -220,6 +292,18 @@ public sealed class DependencyUsageAggregatorTests : IDisposable
         return Path.GetFullPath(path);
     }
 
+    private string CreatePackageFile(string packagePath, string relativePath)
+    {
+        string path = Path.Combine(
+            _packageFolder,
+            packagePath,
+            "1.0.0",
+            relativePath.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, []);
+        return Path.GetFullPath(path);
+    }
+
     private DependencyGraph CreateGraph(
         IReadOnlyList<DependencyNode> nodes,
         IReadOnlyList<DependencyEdge>? edges = null)
@@ -238,6 +322,21 @@ public sealed class DependencyUsageAggregatorTests : IDisposable
         IReadOnlyList<string> compile,
         bool isDirect = true)
     {
+        return CreatePackageWithAssets(
+            id,
+            packagePath,
+            compile,
+            isDirect: isDirect);
+    }
+
+    private static DependencyNode CreatePackageWithAssets(
+        string id,
+        string packagePath,
+        IReadOnlyList<string> compile,
+        IReadOnlyList<string>? build = null,
+        IReadOnlyList<string>? analyzers = null,
+        bool isDirect = true)
+    {
         return new DependencyNode(
             id,
             "1.0.0",
@@ -249,10 +348,10 @@ public sealed class DependencyUsageAggregatorTests : IDisposable
                 compile,
                 Runtime: [],
                 Native: [],
-                Build: [],
+                Build: build ?? [],
                 BuildTransitive: [],
                 BuildMultiTargeting: [],
-                Analyzers: [],
+                Analyzers: analyzers ?? [],
                 ContentFiles: [],
                 RuntimeTargets: [],
                 Resources: [],

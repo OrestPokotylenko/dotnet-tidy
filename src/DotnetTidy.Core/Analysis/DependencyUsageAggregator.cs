@@ -24,7 +24,9 @@ internal static class DependencyUsageAggregator
                 dependency,
                 graph.PackageFolders,
                 assemblyUsage.Status,
-                mappings.Assemblies));
+                mappings.Assemblies,
+                evaluation.ImportedFiles ?? [],
+                assemblyUsage.AnalyzerReferences ?? []));
         }
 
         AddDeclarationOnlyProjectReferences(
@@ -68,7 +70,9 @@ internal static class DependencyUsageAggregator
         DependencyNode dependency,
         IReadOnlyList<string> packageFolders,
         AnalysisStatus analysisStatus,
-        IReadOnlyList<AssemblyDependencyMapping> mappings)
+        IReadOnlyList<AssemblyDependencyMapping> mappings,
+        IReadOnlyList<string> importedFiles,
+        IReadOnlyList<string> analyzerReferences)
     {
         AssemblyDependencyMapping[] associatedMappings = [.. mappings.Where(
             mapping => mapping.Candidates.Any(candidate =>
@@ -85,7 +89,30 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2001",
-                "Roslyn analysis was not complete and authoritative.");
+                "Roslyn analysis was not complete and authoritative.",
+                GetParticipationEvidence(
+                    dependency,
+                    packageFolders,
+                    importedFiles,
+                    analyzerReferences));
+        }
+
+        DependencyParticipationEvidence[] participationEvidence =
+            GetParticipationEvidence(
+                dependency,
+                packageFolders,
+                importedFiles,
+                analyzerReferences);
+
+        if (participationEvidence.Length > 0)
+        {
+            return CreateUsage(
+                dependency,
+                DependencyUsageStatus.Used,
+                associatedMappings,
+                "DTU2011",
+                "The dependency participates in the evaluated build or compilation outside ordinary source assembly usage.",
+                participationEvidence);
         }
 
         bool hasReliableUsedAssembly = associatedMappings.Any(mapping =>
@@ -273,7 +300,8 @@ internal static class DependencyUsageAggregator
         DependencyUsageStatus status,
         IReadOnlyList<AssemblyDependencyMapping> mappings,
         string diagnosticId,
-        string message)
+        string message,
+        IReadOnlyList<DependencyParticipationEvidence>? participationEvidence = null)
     {
         return new DependencyUsage(
             dependency.Id,
@@ -293,7 +321,82 @@ internal static class DependencyUsageAggregator
                         ? AnalysisDiagnosticSeverity.Warning
                         : AnalysisDiagnosticSeverity.Info,
                     message)
-            ]);
+            ],
+            participationEvidence ?? []);
+    }
+
+    private static DependencyParticipationEvidence[] GetParticipationEvidence(
+        DependencyNode dependency,
+        IReadOnlyList<string> packageFolders,
+        IReadOnlyList<string> importedFiles,
+        IReadOnlyList<string> analyzerReferences)
+    {
+        if (dependency.Type != DependencyType.Package ||
+            dependency.PackagePath is null ||
+            packageFolders.Count == 0)
+        {
+            return [];
+        }
+
+        Dictionary<string, (DependencyParticipationKind Kind, string Asset)> paths =
+            new(PathUtilities.Comparer);
+
+        foreach (string packageFolder in packageFolders)
+        {
+            foreach (string asset in dependency.Assets.Build
+                         .Concat(dependency.Assets.BuildTransitive)
+                         .Concat(dependency.Assets.BuildMultiTargeting))
+            {
+                paths[PathUtilities.Normalize(
+                    Path.Combine(dependency.PackagePath, asset),
+                    packageFolder)] = (
+                    DependencyParticipationKind.MsBuildImport,
+                    asset);
+            }
+
+            foreach (string asset in dependency.Assets.Analyzers)
+            {
+                paths[PathUtilities.Normalize(
+                    Path.Combine(dependency.PackagePath, asset),
+                    packageFolder)] = (
+                    DependencyParticipationKind.AnalyzerReference,
+                    asset);
+            }
+        }
+
+        List<DependencyParticipationEvidence> evidence = [];
+
+        foreach (string importedFile in importedFiles)
+        {
+            string normalized = PathUtilities.Normalize(importedFile);
+            if (paths.TryGetValue(normalized, out var asset) &&
+                asset.Kind == DependencyParticipationKind.MsBuildImport)
+            {
+                evidence.Add(new DependencyParticipationEvidence(
+                    asset.Kind,
+                    asset.Asset,
+                    "The package asset was imported during MSBuild evaluation."));
+            }
+        }
+
+        foreach (string analyzerReference in analyzerReferences)
+        {
+            string normalized = PathUtilities.Normalize(analyzerReference);
+            if (paths.TryGetValue(normalized, out var asset) &&
+                asset.Kind == DependencyParticipationKind.AnalyzerReference)
+            {
+                evidence.Add(new DependencyParticipationEvidence(
+                    asset.Kind,
+                    asset.Asset,
+                    "The package analyzer or source generator was loaded by Roslyn."));
+            }
+        }
+
+        return [.. evidence
+            .Distinct()
+            .OrderBy(item => item.Kind)
+            .ThenBy(item => item.AssetPath, StringComparer.Ordinal)
+            .ThenBy(item => item.Detail, StringComparer.Ordinal)];
     }
 
     private static AnalysisDiagnostic[] OrderDiagnostics(

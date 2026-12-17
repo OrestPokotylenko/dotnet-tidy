@@ -107,6 +107,33 @@ internal static class DependencyClassificationReasonFactory
         }
     }
 
+    public static void AddParticipationEvidence(
+        DependencyUsage usage,
+        List<DependencyClassificationReason> reasons)
+    {
+        foreach (DependencyParticipationEvidence evidence in
+                 usage.ParticipationEvidence ?? [])
+        {
+            DependencyClassificationReasonCode code = evidence.Kind switch
+            {
+                DependencyParticipationKind.MsBuildImport =>
+                    DependencyClassificationReasonCode.MsBuildParticipationObserved,
+                DependencyParticipationKind.AnalyzerReference =>
+                    DependencyClassificationReasonCode.AnalyzerParticipationObserved,
+                _ => throw new InvalidOperationException(
+                    $"Unsupported participation kind '{evidence.Kind}'.")
+            };
+
+            reasons.Add(Create(
+                code,
+                DependencyClassificationReasonKind.Supporting,
+                evidence.Detail,
+                [new DependencyClassificationEvidence(
+                    "Asset",
+                    evidence.AssetPath)]));
+        }
+    }
+
     public static void AddAssetReasons(
         DependencyAssets assets,
         List<DependencyClassificationReason> reasons)

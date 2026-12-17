@@ -12,4 +12,5 @@ internal sealed record EvaluatedTargetFramework(
     IReadOnlyList<PackageReference> PackageReferences,
     IReadOnlyList<ProjectReference> ProjectReferences,
     IReadOnlyList<AssemblyReference> AssemblyReferences,
-    IReadOnlyList<CentralPackageVersion> CentralPackageVersions);
+    IReadOnlyList<CentralPackageVersion> CentralPackageVersions,
+    IReadOnlyList<string>? ImportedFiles = null);
