@@ -115,6 +115,32 @@ public sealed class AssemblyUsageAnalyzerTests
         Assert.Contains(workspaceDiagnostic, result.Diagnostics);
     }
 
+    [Theory]
+    [InlineData("NU1903", "NuGetAudit", (int)AnalysisDiagnosticSeverity.Warning, true)]
+    [InlineData("NU1900", "NuGetAuditAvailability", (int)AnalysisDiagnosticSeverity.Warning, true)]
+    [InlineData("NU1905", "NuGetAuditAvailability", (int)AnalysisDiagnosticSeverity.Warning, true)]
+    [InlineData("NU1605", "NuGetAssets", (int)AnalysisDiagnosticSeverity.Warning, false)]
+    [InlineData("NU1903", "NuGetAudit", (int)AnalysisDiagnosticSeverity.Error, false)]
+    public void AnalyzeCompilation_WithAssetsDiagnostic_UsesOnlyReliableNegativeEvidence(
+        string code, string source, int severity, bool expectedAuthority)
+    {
+        PortableExecutableReference dependency = CreateDependencyReference("Audit.Dependency");
+        CSharpCompilation compilation = CreateCompilation("public sealed class Consumer { }", dependency);
+        var diagnostic = new AnalysisDiagnostic(source, code,
+            (AnalysisDiagnosticSeverity)severity, "A restored assets diagnostic.");
+
+        FrameworkUsageAnalysis result = AssemblyUsageAnalyzer.AnalyzeCompilation(
+            CreateFramework(), compilation, referencedProjectPaths: [],
+            hasUnresolvedProjectReferences: false, knownDiagnostics: [diagnostic],
+            ct: TestContext.Current.CancellationToken);
+
+        Assert.Equal(expectedAuthority ? AnalysisStatus.Success : AnalysisStatus.Incomplete,
+            result.Status);
+        Assert.Equal(expectedAuthority ? false : null,
+            Assert.Single(result.Assemblies, assembly => assembly.Name == "Audit.Dependency").IsUsed);
+        Assert.Contains(diagnostic, result.Diagnostics);
+    }
+
     [Fact]
     public void AnalyzeCompilation_WithUnresolvedProjectReference_DoesNotEmitNegativeEvidence()
     {

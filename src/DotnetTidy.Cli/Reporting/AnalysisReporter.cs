@@ -183,7 +183,7 @@ internal static class AnalysisReporter
                 .Where(diagnostic => diagnostic.Severity != AnalysisDiagnosticSeverity.Info &&
                     (verbose || !restoreMessageShown || diagnostic.Id != "DTA5004"))
                 .Select(diagnostic => (Project: project, Diagnostic: diagnostic)))
-            .GroupBy(item => new { item.Diagnostic.Severity, item.Diagnostic.Id, item.Diagnostic.Message })
+            .GroupBy(item => new { item.Diagnostic.Source, item.Diagnostic.Severity, item.Diagnostic.Id, item.Diagnostic.Message })
             .OrderBy(group => group.Key.Severity)
             .ThenBy(group => group.Key.Id, StringComparer.Ordinal)
             .ThenBy(group => group.Key.Message, StringComparer.Ordinal)
@@ -224,6 +224,21 @@ internal static class AnalysisReporter
             console.MarkupLine(verbose
                 ? $"    [grey]{Markup.Escape(count)}: {Markup.Escape(string.Join(", ", affected))}[/]"
                 : $"    [grey]{Markup.Escape(count)}.[/]");
+            if (verbose && group.Key.Source is "NuGetAudit" or "NuGetAuditAvailability" or "NuGetAssets")
+            {
+                string[] contexts = [.. group
+                    .Select(item => item.Diagnostic)
+                    .Where(diagnostic => diagnostic.TargetFramework is not null &&
+                        diagnostic.ProjectPath is not null && names.ContainsKey(diagnostic.ProjectPath))
+                    .Select(diagnostic => $"{names[diagnostic.ProjectPath!]} ({diagnostic.TargetFramework}" +
+                        (diagnostic.RuntimeIdentifier is null ? "" : $"/{diagnostic.RuntimeIdentifier}") + ")")
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(context => context, StringComparer.Ordinal)];
+                if (contexts.Length > 0)
+                {
+                    console.MarkupLine($"    [grey]Contexts: {Markup.Escape(string.Join(", ", contexts))}[/]");
+                }
+            }
         }
     }
 

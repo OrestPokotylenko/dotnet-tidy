@@ -22,7 +22,10 @@ internal static class RoslynProjectLoader
             {
                 ["TargetFramework"] = framework.TargetFramework,
                 ["Configuration"] = framework.Configuration,
-                ["Platform"] = framework.Platform
+                ["Platform"] = framework.Platform,
+                // ResolvePackageAssets replays restore diagnostics as opaque
+                // workspace failures. Read their structured source separately.
+                ["EmitAssetsLogMessages"] = "false"
             };
 
             if (framework.RuntimeIdentifier is not null)
