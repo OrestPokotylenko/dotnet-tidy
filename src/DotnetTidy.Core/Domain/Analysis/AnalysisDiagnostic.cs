@@ -4,4 +4,7 @@ internal sealed record AnalysisDiagnostic(
     string Source,
     string? Id,
     AnalysisDiagnosticSeverity Severity,
-    string Message);
+    string Message,
+    string? ProjectPath = null,
+    string? TargetFramework = null,
+    string? RuntimeIdentifier = null);

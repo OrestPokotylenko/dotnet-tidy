@@ -36,6 +36,8 @@ internal static class AssemblyUsageAnalyzer
         EvaluatedTargetFramework framework,
         CancellationToken ct)
     {
+        IReadOnlyList<AnalysisDiagnostic> assetsDiagnostics =
+            AssetsDiagnosticReader.Read(projectPath, framework);
         using RoslynProjectLoadResult loadResult =
             await RoslynProjectLoader.LoadAsync(
                 projectPath,
@@ -50,7 +52,7 @@ internal static class AssemblyUsageAnalyzer
                 framework,
                 AnalysisStatus.Failed,
                 assemblies: [],
-                loadResult.GetDiagnostics());
+                [.. assetsDiagnostics, .. loadResult.GetDiagnostics()]);
         }
 
         Compilation? compilation;
@@ -67,7 +69,7 @@ internal static class AssemblyUsageAnalyzer
         catch (Exception exception)
         {
             List<AnalysisDiagnostic> diagnostics =
-                [.. loadResult.GetDiagnostics(), CreateExceptionDiagnostic(exception)];
+                [.. assetsDiagnostics, .. loadResult.GetDiagnostics(), CreateExceptionDiagnostic(exception)];
 
             return CreateResult(
                 framework,
@@ -81,6 +83,7 @@ internal static class AssemblyUsageAnalyzer
             List<AnalysisDiagnostic> diagnostics =
             [
                 .. loadResult.GetDiagnostics(),
+                .. assetsDiagnostics,
                 new AnalysisDiagnostic(
                     Source: "Roslyn",
                     Id: null,
@@ -102,6 +105,7 @@ internal static class AssemblyUsageAnalyzer
                 loadResult,
                 loadedProject,
                 compilation,
+                assetsDiagnostics,
                 ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -111,7 +115,7 @@ internal static class AssemblyUsageAnalyzer
         catch (Exception exception)
         {
             List<AnalysisDiagnostic> diagnostics =
-                [.. loadResult.GetDiagnostics(), CreateExceptionDiagnostic(exception)];
+                [.. assetsDiagnostics, .. loadResult.GetDiagnostics(), CreateExceptionDiagnostic(exception)];
 
             return CreateResult(
                 framework,
@@ -126,6 +130,7 @@ internal static class AssemblyUsageAnalyzer
         RoslynProjectLoadResult loadResult,
         Project project,
         Compilation compilation,
+        IReadOnlyList<AnalysisDiagnostic> assetsDiagnostics,
         CancellationToken ct)
     {
         List<AnalysisDiagnostic> diagnostics = [];
@@ -138,6 +143,7 @@ internal static class AssemblyUsageAnalyzer
                 ct).ConfigureAwait(false);
 
         diagnostics.AddRange(loadResult.GetDiagnostics());
+        diagnostics.AddRange(assetsDiagnostics);
 
         return AnalyzeCompilation(
             framework,
@@ -213,9 +219,15 @@ internal static class AssemblyUsageAnalyzer
 
         bool hasWorkspaceDiagnostics = diagnostics.Any(diagnostic =>
             diagnostic.Source == "MSBuildWorkspace");
+        bool hasUnreliableAssetsDiagnostics = diagnostics.Any(diagnostic =>
+            diagnostic.Source == "NuGetAssets" &&
+                diagnostic.Severity != AnalysisDiagnosticSeverity.Info ||
+            (diagnostic.Source is "NuGetAudit" or "NuGetAuditAvailability") &&
+                diagnostic.Severity == AnalysisDiagnosticSeverity.Error);
         bool isAuthoritative =
             !hasCompilationErrors &&
             !hasWorkspaceDiagnostics &&
+            !hasUnreliableAssetsDiagnostics &&
             !hasUnresolvedReferences &&
             !hasUnresolvedProjectReferences;
 

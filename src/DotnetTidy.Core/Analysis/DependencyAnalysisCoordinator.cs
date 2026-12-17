@@ -205,6 +205,14 @@ internal static class DependencyAnalysisCoordinator
 
         if (graphs.Count == 0)
         {
+            foreach (EvaluatedTargetFramework framework in project.TargetFrameworks)
+            {
+                if (File.Exists(framework.AssetsFilePath))
+                {
+                    coordinatorDiagnostics.AddRange(
+                        AssetsDiagnosticReader.Read(project.Path, framework));
+                }
+            }
             ProjectDependencyClassificationAnalysis unavailableClassification =
                 CreateUnavailableClassification(project, ct);
 
