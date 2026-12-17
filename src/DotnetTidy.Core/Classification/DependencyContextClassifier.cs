@@ -200,6 +200,20 @@ internal static class DependencyContextClassifier
                 reasons);
         }
 
+        if (usage is not null &&
+            usage.Status != DependencyUsageStatus.Unknown &&
+            usage.ParticipationEvidence is { Count: > 0 })
+        {
+            AddParticipationEvidence(usage, reasons);
+            return CreateResult(
+                context,
+                node,
+                declaration,
+                DependencyClassification.Used,
+                modificationAllowed,
+                reasons);
+        }
+
         if (declaration is not null && exclusiveUsedTargetsByRoot.TryGetValue(
                 node.Id,
                 out List<string>? exclusiveTargets))

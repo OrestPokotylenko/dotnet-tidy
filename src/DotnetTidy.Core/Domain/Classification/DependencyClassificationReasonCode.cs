@@ -33,5 +33,7 @@ internal enum DependencyClassificationReasonCode
     AmbiguousDeclarationIdentity,
     MissingDependencyEvidence,
     ExplicitlyIgnored,
-    NoStaticSafeRemovalPolicy
+    NoStaticSafeRemovalPolicy,
+    MsBuildParticipationObserved,
+    AnalyzerParticipationObserved
 }

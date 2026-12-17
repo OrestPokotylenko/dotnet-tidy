@@ -52,7 +52,8 @@ internal static class AssemblyUsageAnalyzer
                 framework,
                 AnalysisStatus.Failed,
                 assemblies: [],
-                [.. assetsDiagnostics, .. loadResult.GetDiagnostics()]);
+                [.. assetsDiagnostics, .. loadResult.GetDiagnostics()],
+                analyzerReferences: []);
         }
 
         Compilation? compilation;
@@ -75,7 +76,8 @@ internal static class AssemblyUsageAnalyzer
                 framework,
                 AnalysisStatus.Failed,
                 assemblies: [],
-                diagnostics);
+                diagnostics,
+                GetAnalyzerPaths(loadedProject));
         }
 
         if (compilation is null)
@@ -95,7 +97,8 @@ internal static class AssemblyUsageAnalyzer
                 framework,
                 AnalysisStatus.Failed,
                 assemblies: [],
-                diagnostics);
+                diagnostics,
+                GetAnalyzerPaths(loadedProject));
         }
 
         try
@@ -151,6 +154,7 @@ internal static class AssemblyUsageAnalyzer
             referencedProjectPaths,
             hasUnresolvedProjectReferences,
             diagnostics,
+            GetAnalyzerPaths(project),
             ct);
     }
 
@@ -160,6 +164,25 @@ internal static class AssemblyUsageAnalyzer
         Dictionary<string, string> referencedProjectPaths,
         bool hasUnresolvedProjectReferences,
         IReadOnlyList<AnalysisDiagnostic> knownDiagnostics,
+        CancellationToken ct = default)
+    {
+        return AnalyzeCompilation(
+            framework,
+            compilation,
+            referencedProjectPaths,
+            hasUnresolvedProjectReferences,
+            knownDiagnostics,
+            analyzerReferences: [],
+            ct: ct);
+    }
+
+    internal static FrameworkUsageAnalysis AnalyzeCompilation(
+        EvaluatedTargetFramework framework,
+        Compilation compilation,
+        Dictionary<string, string> referencedProjectPaths,
+        bool hasUnresolvedProjectReferences,
+        IReadOnlyList<AnalysisDiagnostic> knownDiagnostics,
+        IReadOnlyList<string> analyzerReferences,
         CancellationToken ct = default)
     {
         List<AnalysisDiagnostic> diagnostics = [.. knownDiagnostics];
@@ -274,7 +297,8 @@ internal static class AssemblyUsageAnalyzer
                 ? AnalysisStatus.Success
                 : AnalysisStatus.Incomplete,
             assemblies,
-            diagnostics);
+            diagnostics,
+            analyzerReferences ?? []);
     }
 
     private static async Task<(Dictionary<string, string> Paths, bool Incomplete)>
@@ -360,7 +384,8 @@ internal static class AssemblyUsageAnalyzer
         EvaluatedTargetFramework framework,
         AnalysisStatus status,
         IReadOnlyList<AssemblyUsage> assemblies,
-        IEnumerable<AnalysisDiagnostic> diagnostics)
+        IEnumerable<AnalysisDiagnostic> diagnostics,
+        IReadOnlyList<string>? analyzerReferences = null)
     {
         AnalysisDiagnostic[] orderedDiagnostics = [.. diagnostics
             .Distinct()
@@ -376,7 +401,18 @@ internal static class AssemblyUsageAnalyzer
             framework.RuntimeIdentifier,
             status,
             assemblies,
-            orderedDiagnostics);
+            orderedDiagnostics,
+            analyzerReferences ?? []);
+    }
+
+    private static string[] GetAnalyzerPaths(Project project)
+    {
+        return [.. project.AnalyzerReferences
+            .Select(reference => reference.FullPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => Path.GetFullPath(path!))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(path => path, StringComparer.Ordinal)];
     }
 
     private static AnalysisDiagnostic ConvertCompilationDiagnostic(
