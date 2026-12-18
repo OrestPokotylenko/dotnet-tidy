@@ -8,4 +8,5 @@ internal sealed record FrameworkUsageAnalysis(
     AnalysisStatus Status,
     IReadOnlyList<AssemblyUsage> Assemblies,
     IReadOnlyList<AnalysisDiagnostic> Diagnostics,
-    IReadOnlyList<string>? AnalyzerReferences = null);
+    IReadOnlyList<string>? AnalyzerReferences = null,
+    IReadOnlyList<RuntimeUsageEvidence>? RuntimeUsage = null);

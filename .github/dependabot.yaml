@@ -16,6 +16,10 @@ updates:
         versions:
           - "> 18.9.6"
 
+      - dependency-name: "Microsoft.NET.StringTools"
+        versions:
+          - "> 18.9.6"
+
     groups:
       nuget-minor-and-patch:
         applies-to: version-updates

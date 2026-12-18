@@ -291,6 +291,18 @@ internal static class AssemblyUsageAnalyzer
             .OrderBy(assembly => assembly.Identity, StringComparer.Ordinal)
             .ThenBy(assembly => assembly.Path, StringComparer.Ordinal)];
 
+        IReadOnlyList<RuntimeUsageEvidence> runtimeUsage =
+            RuntimeUsageAnalyzer.Analyze(compilation, ct);
+        diagnostics.AddRange(runtimeUsage
+            .Where(item => item.Name is null)
+            .Select(item => new AnalysisDiagnostic(
+                "RuntimeUsage",
+                "DTU2013",
+                AnalysisDiagnosticSeverity.Warning,
+                item.Detail,
+                framework.TargetFramework,
+                framework.RuntimeIdentifier)));
+
         return CreateResult(
             framework,
             isAuthoritative
@@ -298,7 +310,8 @@ internal static class AssemblyUsageAnalyzer
                 : AnalysisStatus.Incomplete,
             assemblies,
             diagnostics,
-            analyzerReferences ?? []);
+            analyzerReferences ?? [],
+            runtimeUsage);
     }
 
     private static async Task<(Dictionary<string, string> Paths, bool Incomplete)>
@@ -385,7 +398,8 @@ internal static class AssemblyUsageAnalyzer
         AnalysisStatus status,
         IReadOnlyList<AssemblyUsage> assemblies,
         IEnumerable<AnalysisDiagnostic> diagnostics,
-        IReadOnlyList<string>? analyzerReferences = null)
+        IReadOnlyList<string>? analyzerReferences = null,
+        IReadOnlyList<RuntimeUsageEvidence>? runtimeUsage = null)
     {
         AnalysisDiagnostic[] orderedDiagnostics = [.. diagnostics
             .Distinct()
@@ -402,7 +416,8 @@ internal static class AssemblyUsageAnalyzer
             status,
             assemblies,
             orderedDiagnostics,
-            analyzerReferences ?? []);
+            analyzerReferences ?? [],
+            runtimeUsage ?? []);
     }
 
     private static string[] GetAnalyzerPaths(Project project)
