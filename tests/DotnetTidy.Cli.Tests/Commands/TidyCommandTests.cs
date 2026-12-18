@@ -125,6 +125,31 @@ public sealed class TidyCommandTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0, 1)]
+    [InlineData(3, 4)]
+    [InlineData(8, 9)]
+    public void ProgressPosition_UsesOneBasedCurrentProjectNumber(
+        int completedProjects,
+        int expectedPosition)
+    {
+        var progress = new AnalysisProgress(
+            AnalysisProgressStage.ProjectStarted,
+            "Application.csproj",
+            completedProjects,
+            TotalProjects: 9);
+
+        Assert.Equal(expectedPosition, ProgressReporter.GetCurrentProjectPosition(progress));
+    }
+
+    [Fact]
+    public void ProgressLine_UsesCurrentProjectWording()
+    {
+        Assert.Equal(
+            "Analyzing project 1/9: Application",
+            ProgressReporter.FormatProgressLine(1, 9, "Application"));
+    }
+
+    [Theory]
     [InlineData((int)AnalysisDiagnosticSeverity.Error, "Errors")]
     [InlineData((int)AnalysisDiagnosticSeverity.Warning, "Warnings")]
     public async Task InvokeAsync_WithSingleDiagnosticSeverity_UsesSpecificHeading(
