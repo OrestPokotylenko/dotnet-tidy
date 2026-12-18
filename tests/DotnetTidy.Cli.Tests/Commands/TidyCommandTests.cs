@@ -379,7 +379,9 @@ public sealed class TidyCommandTests : IDisposable
             "--verbose");
 
         Assert.Contains($"src{Path.DirectorySeparatorChar}App.csproj:10", result.Output);
-        Assert.Contains($"src{Path.DirectorySeparatorChar}Assets{Path.DirectorySeparatorChar}Library.dll", result.Output);
+        Assert.Contains(
+            Path.Combine("SRC", "Assets", "Library.dll"),
+            result.Output);
         Assert.Contains("bin/placeholder/App.dll", result.Output);
         Assert.DoesNotContain(_workingDirectory, result.Output);
     }
