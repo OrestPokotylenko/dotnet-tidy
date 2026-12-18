@@ -336,19 +336,43 @@ internal static class AnalysisReporter
             {
                 (string symbol, string color, string label) = ClassificationStyle(declaration.Classification, unicode);
                 console.MarkupLine($"    [{color}]{symbol} {label}[/] {Markup.Escape(declaration.Id)}");
-                WriteReasons(console, declaration.Reasons);
+                WriteReasons(console, declaration.Reasons, workingDirectory);
                 WriteContexts(console, declaration.Contexts);
                 if (declaration.Identity.SourceLine > 0)
                 {
-                    console.MarkupLine($"      [grey]Declared at: {Markup.Escape(Path.GetRelativePath(workingDirectory, declaration.Identity.CanonicalSourceFilePath))}:{declaration.Identity.SourceLine}[/]");
+                    string sourcePath = declaration.SourceFilePath ??
+                        declaration.Identity.CanonicalSourceFilePath;
+                    console.MarkupLine($"      [grey]Declared at: {Markup.Escape(FormatPathForDisplay(sourcePath, workingDirectory))}:{declaration.Identity.SourceLine}[/]");
                 }
             }
         }
     }
 
+    private static string FormatPathForDisplay(string value, string workingDirectory)
+    {
+        if (!Path.IsPathRooted(value))
+        {
+            return value;
+        }
+
+        string fullWorkingDirectory = Path.GetFullPath(workingDirectory);
+        string fullPath = Path.GetFullPath(value);
+        string relativePath = Path.GetRelativePath(fullWorkingDirectory, fullPath);
+        if (relativePath == "." ||
+            (!relativePath.Equals("..", StringComparison.Ordinal) &&
+             !relativePath.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal) &&
+             !Path.IsPathRooted(relativePath)))
+        {
+            return relativePath;
+        }
+
+        return value;
+    }
+
     private static void WriteReasons(
         IAnsiConsole console,
-        IReadOnlyList<DependencyClassificationReason> reasons)
+        IReadOnlyList<DependencyClassificationReason> reasons,
+        string workingDirectory)
     {
         DependencyClassificationReason[] distinctReasons = [.. reasons
             .DistinctBy(reason => (reason.Code, reason.Message))
@@ -374,7 +398,7 @@ internal static class AnalysisReporter
                 console.MarkupLine($"          [grey]{Markup.Escape(evidenceGroup.Key)} evidence ({evidence.Length}):[/]");
                 foreach (DependencyClassificationEvidence item in evidence)
                 {
-                    console.MarkupLine($"            {Markup.Escape(item.Value)}");
+                    console.MarkupLine($"            {Markup.Escape(FormatPathForDisplay(item.Value, workingDirectory))}");
                 }
             }
         }
