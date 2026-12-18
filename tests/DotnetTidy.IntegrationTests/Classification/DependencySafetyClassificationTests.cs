@@ -138,16 +138,16 @@ public sealed class DependencySafetyClassificationTests
     public async Task Analyze_WithLocalPackage_MapsRoslynAssemblyToPackageAsset()
     {
         using TemporaryDotnetWorkspace workspace = new();
-        const string packageId = "DotnetTidy.Classification.Mapping";
+        const string PackageId = "DotnetTidy.Classification.Mapping";
         await CreatePackageAsync(
             workspace,
-            packageId,
+            PackageId,
             "ClassificationMapping",
             "namespace ClassificationMapping; public sealed class Marker { }");
         TemporaryProject consumer = CreateConsumer(
             workspace,
             "MappingConsumer",
-            [packageId],
+            [PackageId],
             "namespace MappingConsumer; internal sealed class Value { private readonly ClassificationMapping.Marker _marker = new(); }");
         await RestoreAsync(workspace, consumer);
 
@@ -157,13 +157,13 @@ public sealed class DependencySafetyClassificationTests
         FrameworkDependencyUsageAnalysis framework = Assert.Single(usage.Frameworks);
         DependencyUsage dependency = Assert.Single(
             framework.Dependencies,
-            item => item.Id == packageId);
+            item => item.Id == PackageId);
 
         Assert.Equal(DependencyUsageStatus.Used, dependency.Status);
         Assert.Contains(
             dependency.Assemblies,
             mapping => mapping.Status == AssemblyMappingStatus.Mapped &&
-                mapping.Candidates.Any(candidate => candidate.DependencyId == packageId));
+                mapping.Candidates.Any(candidate => candidate.DependencyId == PackageId));
         Assert.DoesNotContain(
             framework.Diagnostics,
             diagnostic => diagnostic.Id is "DTU1001" or "DTU1002");
@@ -173,16 +173,16 @@ public sealed class DependencySafetyClassificationTests
     public async Task Map_WithRealPackageAndRelocatedRoslynPath_UsesIdentityFallback()
     {
         using TemporaryDotnetWorkspace workspace = new();
-        const string packageId = "DotnetTidy.Classification.Relocated";
+        const string PackageId = "DotnetTidy.Classification.Relocated";
         await CreatePackageAsync(
             workspace,
-            packageId,
+            PackageId,
             "ClassificationRelocated",
             "namespace ClassificationRelocated; public sealed class Marker { }");
         TemporaryProject consumer = CreateConsumer(
             workspace,
             "RelocatedConsumer",
-            [packageId],
+            [PackageId],
             "namespace RelocatedConsumer; internal sealed class Value { private readonly ClassificationRelocated.Marker _marker = new(); }");
         await RestoreAsync(workspace, consumer);
 
@@ -195,7 +195,7 @@ public sealed class DependencySafetyClassificationTests
         DependencyGraph graph = Assert.Single(graphs);
         FrameworkUsageAnalysis frameworkUsage = Assert.Single(assemblyUsage.Frameworks);
         ReferenceResolutionAnalysis referenceResolution = Assert.Single(references);
-        DependencyNode dependency = graph.Nodes[packageId];
+        DependencyNode dependency = graph.Nodes[PackageId];
         string compileAsset = Assert.Single(dependency.Assets.Compile);
         string packageAssetPath = PathUtilities.Normalize(
             Path.Combine(dependency.PackagePath!, compileAsset),
@@ -213,7 +213,10 @@ public sealed class DependencySafetyClassificationTests
         {
             Assemblies = frameworkUsage.Assemblies
                 .Select(assembly => assembly == observedAssembly
-                    ? assembly with { Path = relocatedPath }
+                    ? assembly with
+                    {
+                        Path = relocatedPath
+                    }
                     : assembly)
                 .ToArray()
         };
@@ -229,7 +232,7 @@ public sealed class DependencySafetyClassificationTests
             item => item.Assembly.Path == relocatedPath);
 
         Assert.Equal(AssemblyMappingStatus.Mapped, relocatedMapping.Status);
-        Assert.Equal(packageId, Assert.Single(
+        Assert.Equal(PackageId, Assert.Single(
             relocatedMapping.Candidates).DependencyId);
         Assert.DoesNotContain(
             mapping.Diagnostics,

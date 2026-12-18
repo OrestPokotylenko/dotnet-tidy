@@ -1,8 +1,8 @@
+using System.Reflection;
 using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Dependencies;
 using DotnetTidy.Core.Domain.Evaluation;
 using DotnetTidy.Core.IO;
-using System.Reflection;
 
 namespace DotnetTidy.Core.Analysis;
 
