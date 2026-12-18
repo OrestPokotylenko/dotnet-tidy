@@ -342,7 +342,8 @@ internal static class AnalysisReporter
                     console.MarkupLine($"      [grey]{reason.Code}:[/] {Markup.Escape(reason.Message)}");
                     foreach (DependencyClassificationEvidence evidence in reason.Evidence)
                     {
-                        console.MarkupLine($"        [grey]{Markup.Escape(evidence.Kind)}:[/] {Markup.Escape(evidence.Value)}");
+                        console.MarkupLine($"        [grey]{Markup.Escape(evidence.Kind)}:[/] " +
+                            Markup.Escape(FormatPathForDisplay(evidence.Value, workingDirectory)));
                     }
                 }
 
@@ -355,10 +356,33 @@ internal static class AnalysisReporter
                 }
                 if (declaration.Identity.SourceLine > 0)
                 {
-                    console.MarkupLine($"      [grey]{Markup.Escape(Path.GetRelativePath(workingDirectory, declaration.Identity.CanonicalSourceFilePath))}:{declaration.Identity.SourceLine}[/]");
+                    string sourcePath = declaration.SourceFilePath ??
+                        declaration.Identity.CanonicalSourceFilePath;
+                    console.MarkupLine($"      [grey]{Markup.Escape(FormatPathForDisplay(sourcePath, workingDirectory))}:{declaration.Identity.SourceLine}[/]");
                 }
             }
         }
+    }
+
+    private static string FormatPathForDisplay(string value, string workingDirectory)
+    {
+        if (!Path.IsPathRooted(value))
+        {
+            return value;
+        }
+
+        string fullWorkingDirectory = Path.GetFullPath(workingDirectory);
+        string fullPath = Path.GetFullPath(value);
+        string relativePath = Path.GetRelativePath(fullWorkingDirectory, fullPath);
+        if (relativePath == "." ||
+            (!relativePath.Equals("..", StringComparison.Ordinal) &&
+             !relativePath.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal) &&
+             !Path.IsPathRooted(relativePath)))
+        {
+            return relativePath;
+        }
+
+        return value;
     }
 
     internal static (string Symbol, string Color, string Label) ProjectStyle(AnalysisCompletion status, bool unicode)
