@@ -74,7 +74,8 @@ internal static class DependencyDeclarationAggregator
                         result.Presence == DependencyPresence.Present)
                     .All(result => result.IsModificationAllowed),
                 orderedContexts,
-                reasons));
+                reasons,
+                declaration.Location?.FilePath));
         }
 
         return [.. results];

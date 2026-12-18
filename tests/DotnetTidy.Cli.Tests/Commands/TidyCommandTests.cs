@@ -463,6 +463,59 @@ public sealed class TidyCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task InvokeAsync_WithVerboseDetails_DisplaysRelativeAndOriginalCasePaths()
+    {
+        string sourcePath = Path.Combine(_workingDirectory, "SRC", "APP.csproj");
+        string originalCaseSourcePath = Path.Combine(_workingDirectory, "src", "App.csproj");
+        ProjectAnalysisResult project = CreateProjectResult(
+            sourcePath,
+            AnalysisCompletion.Complete,
+            DependencyClassification.PossiblyUnused);
+        DependencyDeclarationClassification declaration =
+            Assert.Single(project.Classification!.Declarations);
+        declaration = declaration with
+        {
+            SourceFilePath = originalCaseSourcePath,
+            Reasons =
+            [
+                new DependencyClassificationReason(
+                    DependencyClassificationReasonCode.NoStaticSafeRemovalPolicy,
+                    DependencyClassificationReasonKind.Blocking,
+                    "Static evidence does not establish removal safety.",
+                    [new DependencyClassificationEvidence(
+                        "Asset",
+                        Path.Combine(_workingDirectory, "SRC", "Assets", "Library.dll")),
+                     new DependencyClassificationEvidence(
+                         "Asset",
+                         "bin/placeholder/App.dll")])
+            ]
+        };
+        project = project with
+        {
+            Classification = project.Classification with
+            {
+                Declarations = [declaration]
+            }
+        };
+
+        CommandResult result = await InvokeAsync(
+            new DependencyAnalysisResult(
+                new ResolvedTarget(sourcePath, TargetType.Project),
+                MSBuildInstance: null,
+                AnalysisCompletion.Complete,
+                [project],
+                Diagnostics: []),
+            "--verbose");
+
+        Assert.Contains($"src{Path.DirectorySeparatorChar}App.csproj:10", result.Output);
+        Assert.Contains(
+            Path.Combine("SRC", "Assets", "Library.dll"),
+            result.Output);
+        Assert.Contains("bin/placeholder/App.dll", result.Output);
+        Assert.DoesNotContain(_workingDirectory, result.Output);
+    }
+
+    [Fact]
     public async Task InvokeAsync_WithCheckAndPossiblyUnused_ReturnsSuccessWithWarning()
     {
         DependencyAnalysisResult analysis = CreateResult(

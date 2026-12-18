@@ -6,4 +6,5 @@ internal sealed record DependencyDeclarationClassification(
     DependencyClassification Classification,
     bool IsModificationAllowed,
     IReadOnlyList<ContextDependencyClassification> Contexts,
-    IReadOnlyList<DependencyClassificationReason> Reasons);
+    IReadOnlyList<DependencyClassificationReason> Reasons,
+    string? SourceFilePath = null);
