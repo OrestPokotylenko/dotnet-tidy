@@ -242,7 +242,10 @@ public sealed class TidyCommandTests : IDisposable
         };
         project = project with
         {
-            Classification = project.Classification with { Declarations = [declaration] }
+            Classification = project.Classification with
+            {
+                Declarations = [declaration]
+            }
         };
         var analysis = new DependencyAnalysisResult(
             new ResolvedTarget(path, TargetType.Project),
