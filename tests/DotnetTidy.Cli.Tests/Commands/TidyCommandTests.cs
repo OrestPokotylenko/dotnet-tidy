@@ -219,6 +219,48 @@ public sealed class TidyCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task InvokeAsync_VerboseDetails_GroupsEvidenceAndContextsDeterministically()
+    {
+        DependencyAnalysisResult analysis = CreateResult(
+            AnalysisCompletion.Complete,
+            DependencyClassification.PossiblyUnused);
+        ProjectAnalysisResult project = Assert.Single(analysis.Projects);
+        DependencyDeclarationClassification declaration = Assert.Single(project.Classification!.Declarations);
+        DependencyClassificationEvidence[] evidence =
+        [
+            new("Asset", "bin/Example.dll"),
+            new("Asset", "bin/Example.dll"),
+            new("Asset", "lib/Example.dll")
+        ];
+        DependencyClassificationReason reason = declaration.Reasons.Single() with
+        {
+            Evidence = evidence
+        };
+        ContextDependencyClassification context = Assert.Single(declaration.Contexts);
+        project = project with
+        {
+            Classification = project.Classification with
+            {
+                Declarations = [declaration with
+                {
+                    Reasons = [reason],
+                    Contexts = [context, context]
+                }]
+            }
+        };
+
+        CommandResult output = await InvokeAsync(analysis with { Projects = [project] }, "--verbose");
+
+        Assert.Contains("Reasons", output.Output);
+        Assert.Contains("Asset evidence (2)", output.Output);
+        Assert.Equal(1, output.Output.Split("bin/Example.dll").Length - 1);
+        Assert.Equal(1, output.Output.Split("net10.0 / Debug / AnyCPU / no RID: PossiblyUnused").Length - 1);
+        Assert.Contains("Declared at:", output.Output);
+        Assert.True(output.Output.IndexOf("Reasons", StringComparison.Ordinal) <
+            output.Output.IndexOf("Contexts", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task InvokeAsync_WithGraphFailure_SuppressesRelatedUnknownButPreservesCount()
     {
         string path = Path.Combine(_workingDirectory, "App.csproj");
