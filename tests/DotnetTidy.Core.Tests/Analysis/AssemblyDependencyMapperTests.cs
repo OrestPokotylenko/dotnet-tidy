@@ -1,3 +1,4 @@
+using System.Reflection;
 using DotnetTidy.Core.Analysis;
 using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Dependencies;
@@ -69,6 +70,132 @@ public sealed class AssemblyDependencyMapperTests : IDisposable
             Assert.Single(result.Assemblies).Candidates);
         Assert.Equal("Fallback.Package", candidate.DependencyId);
         Assert.Equal(assetPath, candidate.AssetPath);
+    }
+
+    [Fact]
+    public void Map_WithUniqueAssemblyIdentityFallback_MapsDifferentPhysicalPath()
+    {
+        string sourceAssembly = typeof(AssemblyDependencyMapperTests).Assembly.Location;
+        AssemblyName identity = AssemblyName.GetAssemblyName(sourceAssembly);
+        string packageAsset = CreatePackageBinaryAsset(
+            "identity.package",
+            "Identity.dll",
+            sourceAssembly);
+        string roslynPath = CreateFile("roslyn/Identity.dll");
+        DependencyNode dependency = CreatePackage(
+            "Identity.Package",
+            "identity.package/1.0.0",
+            "Identity.dll");
+        AssemblyUsage assembly = new(
+            identity.FullName!,
+            identity.Name!,
+            identity.Version?.ToString(),
+            roslynPath,
+            ReferencedProjectPath: null,
+            IsUsed: true);
+
+        AssemblyDependencyMapping mapping = Assert.Single(
+            AssemblyDependencyMapper.Map(
+                CreateEvaluation(),
+                CreateGraph([dependency]),
+                CreateUsage([assembly]),
+                CreateReferenceResolution(),
+                TestContext.Current.CancellationToken).Assemblies);
+
+        Assert.Equal(AssemblyMappingStatus.Mapped, mapping.Status);
+        Assert.Equal("Identity.Package", Assert.Single(mapping.Candidates).DependencyId);
+        Assert.Equal(packageAsset, mapping.Candidates[0].AssetPath);
+    }
+
+    [Fact]
+    public void Map_WithDuplicateAssemblyIdentities_RemainsAmbiguous()
+    {
+        string sourceAssembly = typeof(AssemblyDependencyMapperTests).Assembly.Location;
+        AssemblyName identity = AssemblyName.GetAssemblyName(sourceAssembly);
+        string firstAsset = CreatePackageBinaryAsset(
+            "first.identity.package",
+            "Identity.dll",
+            sourceAssembly);
+        string secondAsset = CreatePackageBinaryAsset(
+            "second.identity.package",
+            "Identity.dll",
+            sourceAssembly);
+        DependencyNode first = CreatePackage(
+            "First.Identity.Package",
+            "first.identity.package/1.0.0",
+            "Identity.dll");
+        DependencyNode second = CreatePackage(
+            "Second.Identity.Package",
+            "second.identity.package/1.0.0",
+            "Identity.dll");
+        AssemblyUsage assembly = new(
+            identity.FullName!,
+            identity.Name!,
+            identity.Version?.ToString(),
+            CreateFile("roslyn/Identity.dll"),
+            ReferencedProjectPath: null,
+            IsUsed: true);
+
+        AssemblyDependencyMapping mapping = Assert.Single(
+            AssemblyDependencyMapper.Map(
+                CreateEvaluation(),
+                CreateGraph([first, second]),
+                CreateUsage([assembly]),
+                CreateReferenceResolution(),
+                TestContext.Current.CancellationToken).Assemblies);
+
+        Assert.Equal(AssemblyMappingStatus.Ambiguous, mapping.Status);
+        Assert.Equal(
+            [firstAsset, secondAsset],
+            mapping.Candidates.Select(candidate => candidate.AssetPath).ToArray());
+    }
+
+    [Fact]
+    public void Map_WithPackageAndFrameworkIdentityOverlap_RemainsAmbiguous()
+    {
+        string sourceAssembly = typeof(AssemblyDependencyMapperTests).Assembly.Location;
+        AssemblyName identity = AssemblyName.GetAssemblyName(sourceAssembly);
+        string packageAsset = CreatePackageBinaryAsset(
+            "framework.identity.package",
+            "Identity.dll",
+            sourceAssembly);
+        string frameworkPath = CreateFile("framework/Identity.dll");
+        File.Copy(sourceAssembly, frameworkPath, overwrite: true);
+        string roslynPath = CreateFile("roslyn/Identity.dll");
+        DependencyNode dependency = CreatePackage(
+            "Framework.Identity.Package",
+            "framework.identity.package/1.0.0",
+            "Identity.dll");
+
+        AssemblyDependencyMapping mapping = Assert.Single(
+            AssemblyDependencyMapper.Map(
+                CreateEvaluation(),
+                CreateGraph([dependency]),
+                CreateUsage([
+                    new AssemblyUsage(
+                        identity.FullName!,
+                        identity.Name!,
+                        identity.Version?.ToString(),
+                        roslynPath,
+                        ReferencedProjectPath: null,
+                        IsUsed: true)
+                ]),
+                CreateReferenceResolution([
+                    new ResolvedAssemblyReference(
+                        frameworkPath,
+                        ResolvedAssemblyReferenceKind.Framework,
+                        ProjectPath: null,
+                        OriginalItemSpec: null)
+                ]),
+                TestContext.Current.CancellationToken).Assemblies);
+
+        Assert.Equal(AssemblyMappingStatus.Ambiguous, mapping.Status);
+        Assert.Contains(
+            mapping.Diagnostics,
+            diagnostic => diagnostic.Message.Contains(frameworkPath, StringComparison.Ordinal));
+        Assert.Contains(
+            mapping.Diagnostics,
+            diagnostic => diagnostic.Message.Contains(packageAsset, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -221,6 +348,25 @@ public sealed class AssemblyDependencyMapperTests : IDisposable
                 "net10.0",
                 fileName),
             rooted: true);
+    }
+
+    private string CreatePackageBinaryAsset(
+        string packagePath,
+        string fileName,
+        string sourceAssembly,
+        string? packageFolder = null)
+    {
+        packageFolder ??= Path.Combine(_temporaryPath, "packages");
+        string path = Path.Combine(
+            packageFolder,
+            packagePath,
+            "1.0.0",
+            "ref",
+            "net10.0",
+            fileName);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.Copy(sourceAssembly, path, overwrite: true);
+        return Path.GetFullPath(path);
     }
 
     private string CreateFile(string path, bool rooted = false)

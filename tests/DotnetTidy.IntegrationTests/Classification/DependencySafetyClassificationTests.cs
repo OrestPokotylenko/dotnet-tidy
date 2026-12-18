@@ -8,6 +8,7 @@ using DotnetTidy.Core.Domain.Classification;
 using DotnetTidy.Core.Domain.Dependencies;
 using DotnetTidy.Core.Domain.Evaluation;
 using DotnetTidy.Core.Evaluation;
+using DotnetTidy.Core.IO;
 using DotnetTidy.IntegrationTests.Infrastructure;
 using NuGet.ProjectModel;
 
@@ -134,6 +135,112 @@ public sealed class DependencySafetyClassificationTests
     }
 
     [Fact]
+    public async Task Analyze_WithLocalPackage_MapsRoslynAssemblyToPackageAsset()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        const string PackageId = "DotnetTidy.Classification.Mapping";
+        await CreatePackageAsync(
+            workspace,
+            PackageId,
+            "ClassificationMapping",
+            "namespace ClassificationMapping; public sealed class Marker { }");
+        TemporaryProject consumer = CreateConsumer(
+            workspace,
+            "MappingConsumer",
+            [PackageId],
+            "namespace MappingConsumer; internal sealed class Value { private readonly ClassificationMapping.Marker _marker = new(); }");
+        await RestoreAsync(workspace, consumer);
+
+        (_, _, ProjectDependencyUsageAnalysis usage, _, _) = await AnalyzeInputsAsync(
+            consumer,
+            TestContext.Current.CancellationToken);
+        FrameworkDependencyUsageAnalysis framework = Assert.Single(usage.Frameworks);
+        DependencyUsage dependency = Assert.Single(
+            framework.Dependencies,
+            item => item.Id == PackageId);
+
+        Assert.Equal(DependencyUsageStatus.Used, dependency.Status);
+        Assert.Contains(
+            dependency.Assemblies,
+            mapping => mapping.Status == AssemblyMappingStatus.Mapped &&
+                mapping.Candidates.Any(candidate => candidate.DependencyId == PackageId));
+        Assert.DoesNotContain(
+            framework.Diagnostics,
+            diagnostic => diagnostic.Id is "DTU1001" or "DTU1002");
+    }
+
+    [Fact]
+    public async Task Map_WithRealPackageAndRelocatedRoslynPath_UsesIdentityFallback()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        const string PackageId = "DotnetTidy.Classification.Relocated";
+        await CreatePackageAsync(
+            workspace,
+            PackageId,
+            "ClassificationRelocated",
+            "namespace ClassificationRelocated; public sealed class Marker { }");
+        TemporaryProject consumer = CreateConsumer(
+            workspace,
+            "RelocatedConsumer",
+            [PackageId],
+            "namespace RelocatedConsumer; internal sealed class Value { private readonly ClassificationRelocated.Marker _marker = new(); }");
+        await RestoreAsync(workspace, consumer);
+
+        (EvaluatedProject evaluated,
+            IReadOnlyList<DependencyGraph> graphs,
+            ProjectDependencyUsageAnalysis usage,
+            ProjectUsageAnalysis assemblyUsage,
+            IReadOnlyList<ReferenceResolutionAnalysis> references) =
+            await AnalyzeInputsAsync(consumer, TestContext.Current.CancellationToken);
+        DependencyGraph graph = Assert.Single(graphs);
+        FrameworkUsageAnalysis frameworkUsage = Assert.Single(assemblyUsage.Frameworks);
+        ReferenceResolutionAnalysis referenceResolution = Assert.Single(references);
+        DependencyNode dependency = graph.Nodes[PackageId];
+        string compileAsset = Assert.Single(dependency.Assets.Compile);
+        string packageAssetPath = PathUtilities.Normalize(
+            Path.Combine(dependency.PackagePath!, compileAsset),
+            graph.PackageFolders[0]);
+        AssemblyUsage observedAssembly = Assert.Single(
+            frameworkUsage.Assemblies,
+            assembly => PathUtilities.Comparer.Equals(assembly.Path, packageAssetPath));
+        string relocatedPath = Path.Combine(
+            workspace.RootPath,
+            "relocated",
+            Path.GetFileName(packageAssetPath));
+        Directory.CreateDirectory(Path.GetDirectoryName(relocatedPath)!);
+        File.Copy(packageAssetPath, relocatedPath);
+        FrameworkUsageAnalysis relocatedUsage = frameworkUsage with
+        {
+            Assemblies = frameworkUsage.Assemblies
+                .Select(assembly => assembly == observedAssembly
+                    ? assembly with
+                    {
+                        Path = relocatedPath
+                    }
+                    : assembly)
+                .ToArray()
+        };
+
+        FrameworkAssemblyMappingAnalysis mapping = AssemblyDependencyMapper.Map(
+            evaluated.TargetFrameworks[0],
+            graph,
+            relocatedUsage,
+            referenceResolution,
+            TestContext.Current.CancellationToken);
+        AssemblyDependencyMapping relocatedMapping = Assert.Single(
+            mapping.Assemblies,
+            item => item.Assembly.Path == relocatedPath);
+
+        Assert.Equal(AssemblyMappingStatus.Mapped, relocatedMapping.Status);
+        Assert.Equal(PackageId, Assert.Single(
+            relocatedMapping.Candidates).DependencyId);
+        Assert.DoesNotContain(
+            mapping.Diagnostics,
+            diagnostic => diagnostic.Id is "DTU1001" or "DTU1002");
+        Assert.NotEmpty(usage.Frameworks);
+    }
+
+    [Fact]
     public async Task Classify_WithAlternativePathsToUsedTransitivePackage_DoesNotMarkParentsUsed()
     {
         using TemporaryDotnetWorkspace workspace = new();
@@ -231,6 +338,29 @@ public sealed class DependencySafetyClassificationTests
         TemporaryProject project,
         CancellationToken ct)
     {
+        (EvaluatedProject evaluated,
+            IReadOnlyList<DependencyGraph> graphs,
+            ProjectDependencyUsageAnalysis usage,
+            _, _) =
+            await AnalyzeInputsAsync(project, ct);
+
+        return DependencySafetyClassifier.Classify(
+            evaluated,
+            graphs,
+            usage,
+            ignoredDeclarations: null,
+            ct);
+    }
+
+    private static async Task<(
+        EvaluatedProject Project,
+        IReadOnlyList<DependencyGraph> Graphs,
+        ProjectDependencyUsageAnalysis Usage,
+        ProjectUsageAnalysis AssemblyUsage,
+        IReadOnlyList<ReferenceResolutionAnalysis> References)> AnalyzeInputsAsync(
+        TemporaryProject project,
+        CancellationToken ct)
+    {
         EvaluatedProject evaluated = ProjectEvaluator.Evaluate(
             project.ProjectPath);
         LockFile lockFile = AssetsFileReader.Read(
@@ -257,12 +387,7 @@ public sealed class DependencySafetyClassificationTests
             references,
             ct);
 
-        return DependencySafetyClassifier.Classify(
-            evaluated,
-            graphs,
-            usage,
-            ignoredDeclarations: null,
-            ct);
+        return (evaluated, graphs, usage, assemblyUsage, references);
     }
 
     private static async Task CreatePackageAsync(
