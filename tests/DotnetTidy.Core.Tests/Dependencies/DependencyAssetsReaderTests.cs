@@ -73,6 +73,7 @@ public sealed class DependencyAssetsReaderTests
 
         Assert.Equal(["ref/net10.0/Example.dll"], assets.Compile);
         Assert.Equal(["lib/net10.0/Example.dll"], assets.Runtime);
+        Assert.Empty(assets.SyntheticRuntimeAssets ?? []);
         Assert.Equal(
             ["runtimes/win-x64/native/example.dll"],
             assets.Native);
@@ -105,5 +106,52 @@ public sealed class DependencyAssetsReaderTests
 
         Assert.Empty(assets.Analyzers);
         Assert.False(assets.HasLibraryInventory);
+    }
+
+    [Fact]
+    public void Read_ProjectReference_IdentifiesSyntheticRuntimeAssetsWithoutRemovingThem()
+    {
+        var target = new LockFileTargetLibrary
+        {
+            Type = "project",
+            RuntimeAssemblies =
+            [
+                new LockFileItem("bin/placeholder/Referenced.dll"),
+                new LockFileItem("lib/net10.0/Physical.dll"),
+                new LockFileItem("BIN\\PLACEHOLDER\\Other.dll")
+            ]
+        };
+
+        DependencyAssets assets = DependencyAssetsReader.Read(target, library: null);
+
+        Assert.Equal(
+            [
+                "bin/placeholder/Referenced.dll",
+                "lib/net10.0/Physical.dll",
+                "BIN\\PLACEHOLDER\\Other.dll"
+            ],
+            assets.Runtime);
+        Assert.Equal(
+            [
+                "bin/placeholder/Referenced.dll",
+                "BIN\\PLACEHOLDER\\Other.dll"
+            ],
+            assets.SyntheticRuntimeAssets);
+    }
+
+    [Fact]
+    public void Read_PackageWithPlaceholderPath_DoesNotClassifyItAsSynthetic()
+    {
+        var target = new LockFileTargetLibrary
+        {
+            Type = "package",
+            RuntimeAssemblies =
+            [new LockFileItem("bin/placeholder/Package.dll")]
+        };
+
+        DependencyAssets assets = DependencyAssetsReader.Read(target, library: null);
+
+        Assert.Equal(["bin/placeholder/Package.dll"], assets.Runtime);
+        Assert.Empty(assets.SyntheticRuntimeAssets ?? []);
     }
 }

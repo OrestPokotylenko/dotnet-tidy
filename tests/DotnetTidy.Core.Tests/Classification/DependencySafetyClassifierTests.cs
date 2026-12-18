@@ -390,7 +390,8 @@ public sealed class DependencySafetyClassifierTests
                 RuntimeTargets: ["runtimes/win-x64/lib/net10.0/Asset.dll"],
                 Resources: ["lib/net10.0/fr/Asset.resources.dll"],
                 Tools: ["tools/net10.0/Asset.Tool.dll"],
-                HasLibraryInventory: true)
+                HasLibraryInventory: true,
+                SyntheticRuntimeAssets: ["lib/net10.0/Asset.dll"])
         };
 
         DependencyDeclarationClassification declaration = Assert.Single(
@@ -419,6 +420,10 @@ public sealed class DependencySafetyClassifierTests
             DependencyClassificationReasonCode.ToolAssetsPresent
         ];
         Assert.All(expected, code => AssertReason(declaration, code));
+        DependencyClassificationReason runtimeReason = Assert.Single(
+            declaration.Reasons,
+            reason => reason.Code == DependencyClassificationReasonCode.RuntimeAssetsPresent);
+        Assert.Equal("Synthetic project-reference asset", Assert.Single(runtimeReason.Evidence).Kind);
     }
 
     [Fact]

@@ -10,10 +10,17 @@ internal static class DependencyAssetsReader
         LockFileLibrary? library)
     {
         string[] buildAssets = GetPaths(targetLibrary.Build);
+        string[] runtimeAssets = GetPaths(targetLibrary.RuntimeAssemblies);
+        string[] syntheticRuntimeAssets = string.Equals(
+                targetLibrary.Type,
+                "project",
+                StringComparison.OrdinalIgnoreCase)
+            ? [.. runtimeAssets.Where(IsProjectReferencePlaceholder)]
+            : [];
 
         return new DependencyAssets(
             Compile: GetPaths(targetLibrary.CompileTimeAssemblies),
-            Runtime: GetPaths(targetLibrary.RuntimeAssemblies),
+            Runtime: runtimeAssets,
             Native: GetPaths(targetLibrary.NativeLibraries),
 
             Build: [.. buildAssets.Where(path =>
@@ -38,7 +45,8 @@ internal static class DependencyAssetsReader
             HasLibraryInventory: library is not null,
             NativeRuntimeTargets: GetRuntimeTargetPaths(
                 targetLibrary.RuntimeTargets,
-                "native"));
+                "native"),
+            SyntheticRuntimeAssets: syntheticRuntimeAssets);
     }
 
     private static string[] GetPaths(
@@ -84,5 +92,13 @@ internal static class DependencyAssetsReader
             Path.GetFileName(path),
             "_._",
             StringComparison.Ordinal);
+    }
+
+    private static bool IsProjectReferencePlaceholder(string path)
+    {
+        string normalizedPath = path.Replace('\\', '/');
+        return normalizedPath.StartsWith(
+            "bin/placeholder/",
+            StringComparison.OrdinalIgnoreCase);
     }
 }
