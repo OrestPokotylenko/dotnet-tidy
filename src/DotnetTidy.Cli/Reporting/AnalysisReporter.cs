@@ -227,9 +227,9 @@ internal static class AnalysisReporter
                 location + Markup.Escape(group.Key.Message));
             if (compilerWarning)
             {
-                string count = $"{occurrenceCount} {(occurrenceCount == 1 ? "occurrence" : "occurrences")} across " +
+                string compilerWarningCount = $"{occurrenceCount} {(occurrenceCount == 1 ? "occurrence" : "occurrences")} across " +
                     $"{affected.Length} {(affected.Length == 1 ? "project" : "projects")}.";
-                console.MarkupLine($"    [grey]{Markup.Escape(count)}[/]");
+                console.MarkupLine($"    [grey]{Markup.Escape(compilerWarningCount)}[/]");
                 if (verbose)
                 {
                     foreach (var item in group.OrderBy(item => item.Diagnostic.Location, StringComparer.Ordinal))
