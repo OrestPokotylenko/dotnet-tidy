@@ -192,6 +192,68 @@ public sealed class TidyCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task InvokeAsync_WithCompilerWarnings_AggregatesOccurrencesButVerboseRetainsLocations()
+    {
+        string firstPath = Path.Combine(_workingDirectory, "First.csproj");
+        string secondPath = Path.Combine(_workingDirectory, "Second.csproj");
+        ProjectAnalysisResult first = CreateProjectResult(
+            firstPath,
+            AnalysisCompletion.Complete,
+            classification: null) with
+        {
+            Diagnostics =
+            [
+                new AnalysisDiagnostic(
+                    "Compiler",
+                    "CS8618",
+                    AnalysisDiagnosticSeverity.Warning,
+                    "Non-nullable field must contain a non-null value when exiting constructor.",
+                    Location: "First.cs(10,5)"),
+                new AnalysisDiagnostic(
+                    "Compiler",
+                    "CS8618",
+                    AnalysisDiagnosticSeverity.Warning,
+                    "Non-nullable field must contain a non-null value when exiting constructor.",
+                    Location: "First.cs(20,5)")
+            ]
+        };
+        ProjectAnalysisResult second = CreateProjectResult(
+            secondPath,
+            AnalysisCompletion.Complete,
+            classification: null) with
+        {
+            Diagnostics =
+            [
+                new AnalysisDiagnostic(
+                    "Compiler",
+                    "CS8618",
+                    AnalysisDiagnosticSeverity.Warning,
+                    "Non-nullable field must contain a non-null value when exiting constructor.",
+                    Location: "Second.cs(30,5)")
+            ]
+        };
+        var analysis = new DependencyAnalysisResult(
+            new ResolvedTarget(Path.Combine(_workingDirectory, "All.slnx"), TargetType.Solution),
+            MSBuildInstance: null,
+            AnalysisCompletion.Complete,
+            [first, second],
+            Diagnostics: []);
+
+        CommandResult normal = await InvokeAsync(analysis);
+        CommandResult verbose = await InvokeAsync(analysis, "--verbose");
+
+        Assert.Contains(
+            "Warning CS8618: Non-nullable field must contain a non-null value when exiting constructor.",
+            normal.Output);
+        Assert.Contains("3 occurrences across 2 projects.", normal.Output);
+        Assert.DoesNotContain("First.cs(10,5)", normal.Output);
+        Assert.Contains("3 occurrences across 2 projects.", verbose.Output);
+        Assert.Contains("First.cs(10,5): First", verbose.Output);
+        Assert.Contains("First.cs(20,5): First", verbose.Output);
+        Assert.Contains("Second.cs(30,5): Second", verbose.Output);
+    }
+
+    [Fact]
     public async Task InvokeAsync_WithMarkupCharacters_EscapesDynamicText()
     {
         string path = Path.Combine(_workingDirectory, "App[beta].csproj");

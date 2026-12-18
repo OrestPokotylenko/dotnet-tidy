@@ -191,10 +191,11 @@ internal static class AnalysisReporter
                 .Where(diagnostic => diagnostic.Severity != AnalysisDiagnosticSeverity.Info &&
                     (verbose || !restoreMessageShown || diagnostic.Id != "DTA5004"))
                 .Select(diagnostic => (Project: project, Diagnostic: diagnostic)))
-            .GroupBy(item => new { item.Diagnostic.Source, item.Diagnostic.Severity, item.Diagnostic.Id, item.Diagnostic.Message })
+            .GroupBy(item => CreateDiagnosticGroupKey(item.Diagnostic))
             .OrderBy(group => group.Key.Severity)
             .ThenBy(group => group.Key.Id, StringComparer.Ordinal)
             .ThenBy(group => group.Key.Message, StringComparer.Ordinal)
+            .ThenBy(group => group.Key.Location, StringComparer.Ordinal)
             .ToArray();
         if (diagnostics.Length == 0)
         {
@@ -215,12 +216,35 @@ internal static class AnalysisReporter
             bool error = group.Key.Severity == AnalysisDiagnosticSeverity.Error;
             string color = error ? "red" : "yellow";
             string label = error ? "Error" : "Warning";
-            console.MarkupLine($"  [{color}]{label}[/] " +
-                (group.Key.Id is null ? "" : $"{Markup.Escape(group.Key.Id)}: ") +
-                Markup.Escape(group.Key.Message));
+            bool compilerWarning = group.Key.Source == "Compiler" && !error;
+            string location = group.Key.Location is null ? "" : $"{Markup.Escape(group.Key.Location)}: ";
             string[] affected = [.. group.Select(item => names[item.Project.ProjectPath])
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(name => name, StringComparer.Ordinal)];
+            int occurrenceCount = group.Count();
+            console.MarkupLine($"  [{color}]{label}[/] " +
+                (group.Key.Id is null ? "" : $"{Markup.Escape(group.Key.Id)}: ") +
+                location + Markup.Escape(group.Key.Message));
+            if (compilerWarning)
+            {
+                string compilerWarningCount = $"{occurrenceCount} {(occurrenceCount == 1 ? "occurrence" : "occurrences")} across " +
+                    $"{affected.Length} {(affected.Length == 1 ? "project" : "projects")}.";
+                console.MarkupLine($"    [grey]{Markup.Escape(compilerWarningCount)}[/]");
+                if (verbose)
+                {
+                    foreach (var item in group.OrderBy(item => item.Diagnostic.Location, StringComparer.Ordinal))
+                    {
+                        string detailLocation = item.Diagnostic.Location is null
+                            ? "Location unavailable"
+                            : item.Diagnostic.Location;
+                        console.MarkupLine($"    [grey]{Markup.Escape(detailLocation)}: " +
+                            $"{Markup.Escape(names[item.Project.ProjectPath])}[/]");
+                    }
+                }
+
+                continue;
+            }
+
             int suppressed = verbose || group.Key.Id is not ("DTA5001" or "DTA5002" or "DTA5004") ? 0 : group
                 .Select(item => item.Project)
                 .DistinctBy(project => project.ProjectPath)
@@ -249,6 +273,25 @@ internal static class AnalysisReporter
             }
         }
     }
+
+    private static DiagnosticGroupKey CreateDiagnosticGroupKey(AnalysisDiagnostic diagnostic)
+    {
+        bool aggregateCompilerWarning = diagnostic.Source == "Compiler" &&
+            diagnostic.Severity == AnalysisDiagnosticSeverity.Warning;
+        return new DiagnosticGroupKey(
+            diagnostic.Source,
+            diagnostic.Severity,
+            diagnostic.Id,
+            diagnostic.Message,
+            aggregateCompilerWarning ? null : diagnostic.Location);
+    }
+
+    private sealed record DiagnosticGroupKey(
+        string Source,
+        AnalysisDiagnosticSeverity Severity,
+        string? Id,
+        string Message,
+        string? Location);
 
     private static void WriteSummary(IAnsiConsole console, DependencyAnalysisResult result, bool unicode)
     {
