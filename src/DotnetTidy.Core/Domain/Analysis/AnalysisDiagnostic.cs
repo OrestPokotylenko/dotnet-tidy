@@ -7,4 +7,5 @@ internal sealed record AnalysisDiagnostic(
     string Message,
     string? ProjectPath = null,
     string? TargetFramework = null,
-    string? RuntimeIdentifier = null);
+    string? RuntimeIdentifier = null,
+    string? Location = null);
