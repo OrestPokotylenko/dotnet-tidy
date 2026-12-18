@@ -154,7 +154,7 @@ internal static class DependencyClassificationReasonFactory
         DependencyAssets assets,
         List<DependencyClassificationReason> reasons)
     {
-        AddAssetReason(assets.Runtime, DependencyClassificationReasonCode.RuntimeAssetsPresent, "runtime", reasons);
+        AddRuntimeAssetReasons(assets, reasons);
         AddAssetReason(assets.Native, DependencyClassificationReasonCode.NativeAssetsPresent, "native", reasons);
         AddAssetReason(assets.RuntimeTargets, DependencyClassificationReasonCode.RuntimeTargetsPresent, "runtime target", reasons);
         AddAssetReason(assets.Build, DependencyClassificationReasonCode.BuildAssetsPresent, "build", reasons);
@@ -191,6 +191,28 @@ internal static class DependencyClassificationReasonFactory
             $"The dependency provides {description} assets.",
             assets.Select(asset => new DependencyClassificationEvidence(
                 "Asset",
+                asset))));
+    }
+
+    private static void AddRuntimeAssetReasons(
+        DependencyAssets assets,
+        List<DependencyClassificationReason> reasons)
+    {
+        if (assets.Runtime.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<string> syntheticAssets = (assets.SyntheticRuntimeAssets ?? [])
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        reasons.Add(Create(
+            DependencyClassificationReasonCode.RuntimeAssetsPresent,
+            DependencyClassificationReasonKind.Blocking,
+            "The dependency provides runtime assets.",
+            assets.Runtime.Select(asset => new DependencyClassificationEvidence(
+                syntheticAssets.Contains(asset)
+                    ? "Synthetic project-reference asset"
+                    : "Asset",
                 asset))));
     }
 }

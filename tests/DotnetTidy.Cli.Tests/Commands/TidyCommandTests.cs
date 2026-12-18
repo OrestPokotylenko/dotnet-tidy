@@ -219,6 +219,49 @@ public sealed class TidyCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task InvokeAsync_VerboseOutputLabelsSyntheticProjectReferenceAssets()
+    {
+        string path = Path.Combine(_workingDirectory, "App.csproj");
+        ProjectAnalysisResult project = CreateProjectResult(
+            path,
+            AnalysisCompletion.Incomplete,
+            DependencyClassification.PossiblyUnused);
+        DependencyDeclarationClassification declaration = Assert.Single(project.Classification!.Declarations);
+        declaration = declaration with
+        {
+            Reasons =
+            [
+                new DependencyClassificationReason(
+                    DependencyClassificationReasonCode.RuntimeAssetsPresent,
+                    DependencyClassificationReasonKind.Blocking,
+                    "The dependency provides runtime assets.",
+                    [new DependencyClassificationEvidence(
+                        "Synthetic project-reference asset",
+                        "bin/placeholder/Application.dll")])
+            ]
+        };
+        project = project with
+        {
+            Classification = project.Classification with { Declarations = [declaration] }
+        };
+        var analysis = new DependencyAnalysisResult(
+            new ResolvedTarget(path, TargetType.Project),
+            MSBuildInstance: null,
+            AnalysisCompletion.Incomplete,
+            [project],
+            Diagnostics: []);
+
+        CommandResult output = await InvokeAsync(analysis, "--verbose");
+
+        Assert.Contains(
+            "Synthetic project-reference asset: bin/placeholder/Application.dll",
+            output.Output);
+        Assert.DoesNotContain(
+            "Asset: bin/placeholder/Application.dll",
+            output.Output);
+    }
+
+    [Fact]
     public async Task InvokeAsync_WithGraphFailure_SuppressesRelatedUnknownButPreservesCount()
     {
         string path = Path.Combine(_workingDirectory, "App.csproj");

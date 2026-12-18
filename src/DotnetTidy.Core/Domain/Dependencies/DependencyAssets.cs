@@ -13,4 +13,5 @@ internal sealed record DependencyAssets(
     IReadOnlyList<string> Resources,
     IReadOnlyList<string> Tools,
     bool HasLibraryInventory,
-    IReadOnlyList<string>? NativeRuntimeTargets = null);
+    IReadOnlyList<string>? NativeRuntimeTargets = null,
+    IReadOnlyList<string>? SyntheticRuntimeAssets = null);
