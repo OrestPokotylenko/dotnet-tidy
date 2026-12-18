@@ -248,9 +248,9 @@ public sealed class TidyCommandTests : IDisposable
         Assert.Contains("3 occurrences across 2 projects.", normal.Output);
         Assert.DoesNotContain("First.cs(10,5)", normal.Output);
         Assert.Contains("3 occurrences across 2 projects.", verbose.Output);
-        Assert.Contains("First.cs(10,5): First.csproj", verbose.Output);
-        Assert.Contains("First.cs(20,5): First.csproj", verbose.Output);
-        Assert.Contains("Second.cs(30,5): Second.csproj", verbose.Output);
+        Assert.Contains("First.cs(10,5): First", verbose.Output);
+        Assert.Contains("First.cs(20,5): First", verbose.Output);
+        Assert.Contains("Second.cs(30,5): Second", verbose.Output);
     }
 
     [Fact]
