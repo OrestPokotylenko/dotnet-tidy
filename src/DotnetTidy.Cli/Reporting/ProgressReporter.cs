@@ -19,8 +19,8 @@ internal static class ProgressReporter
         string version = AnalysisReporter.GetVersion();
         string target = "Resolving target";
         string project = "Preparing analysis";
-        int completed = 0;
         int total = 0;
+        int currentProject = 0;
         bool unicode = console.Profile.Capabilities.Unicode;
 
         return await console.Live(new Markup(
@@ -41,10 +41,10 @@ internal static class ProgressReporter
                         total = progress.TotalProjects;
                     }
 
-                    completed = progress.CompletedProjects;
                     if (progress.Stage == AnalysisProgressStage.ProjectStarted &&
                         progress.ProjectPath is not null)
                     {
+                        currentProject = GetCurrentProjectPosition(progress);
                         project = Path.GetFileNameWithoutExtension(progress.ProjectPath);
                     }
 
@@ -52,13 +52,29 @@ internal static class ProgressReporter
                         ? Markup.Escape(target)
                         : $"{Markup.Escape(target)} {(unicode ? "·" : "-")} {total} " +
                           (total == 1 ? "project" : "projects");
+                    string progressText = currentProject == 0
+                        ? project
+                        : FormatProgressLine(currentProject, total, project);
                     context.UpdateTarget(new Markup(
                         $"[bold]DotnetTidy {Markup.Escape(version)}[/]\n" +
                         $"{heading}\n\n" +
-                        $"[grey]Analyzing {completed}/{total}: {Markup.Escape(project)}[/]"));
+                        $"[grey]{Markup.Escape(progressText)}[/]"));
                 }
 
                 return await analyze(Report, ct).ConfigureAwait(false);
             }).ConfigureAwait(false);
+    }
+
+    internal static int GetCurrentProjectPosition(AnalysisProgress progress)
+    {
+        return progress.CompletedProjects + 1;
+    }
+
+    internal static string FormatProgressLine(
+        int currentProject,
+        int totalProjects,
+        string project)
+    {
+        return $"Analyzing project {currentProject}/{totalProjects}: {project}";
     }
 }

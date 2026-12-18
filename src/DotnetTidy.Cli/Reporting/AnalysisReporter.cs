@@ -336,29 +336,13 @@ internal static class AnalysisReporter
             {
                 (string symbol, string color, string label) = ClassificationStyle(declaration.Classification, unicode);
                 console.MarkupLine($"    [{color}]{symbol} {label}[/] {Markup.Escape(declaration.Id)}");
-                foreach (DependencyClassificationReason reason in declaration.Reasons
-                             .DistinctBy(reason => (reason.Code, reason.Message)))
-                {
-                    console.MarkupLine($"      [grey]{reason.Code}:[/] {Markup.Escape(reason.Message)}");
-                    foreach (DependencyClassificationEvidence evidence in reason.Evidence)
-                    {
-                        console.MarkupLine($"        [grey]{Markup.Escape(evidence.Kind)}:[/] " +
-                            Markup.Escape(FormatPathForDisplay(evidence.Value, workingDirectory)));
-                    }
-                }
-
-                foreach (ContextDependencyClassification context in declaration.Contexts)
-                {
-                    console.MarkupLine($"      [grey]{Markup.Escape(context.Context.TargetFramework)} / " +
-                        $"{Markup.Escape(context.Context.Configuration)} / {Markup.Escape(context.Context.Platform)} / " +
-                        $"{Markup.Escape(context.Context.RuntimeIdentifier ?? "no RID")}: " +
-                        $"{context.Classification?.ToString() ?? "absent"}[/]");
-                }
+                WriteReasons(console, declaration.Reasons, workingDirectory);
+                WriteContexts(console, declaration.Contexts);
                 if (declaration.Identity.SourceLine > 0)
                 {
                     string sourcePath = declaration.SourceFilePath ??
                         declaration.Identity.CanonicalSourceFilePath;
-                    console.MarkupLine($"      [grey]{Markup.Escape(FormatPathForDisplay(sourcePath, workingDirectory))}:{declaration.Identity.SourceLine}[/]");
+                    console.MarkupLine($"      [grey]Declared at: {Markup.Escape(FormatPathForDisplay(sourcePath, workingDirectory))}:{declaration.Identity.SourceLine}[/]");
                 }
             }
         }
@@ -383,6 +367,67 @@ internal static class AnalysisReporter
         }
 
         return value;
+    }
+
+    private static void WriteReasons(
+        IAnsiConsole console,
+        IReadOnlyList<DependencyClassificationReason> reasons,
+        string workingDirectory)
+    {
+        DependencyClassificationReason[] distinctReasons = [.. reasons
+            .DistinctBy(reason => (reason.Code, reason.Message))
+            .OrderBy(reason => reason.Code)
+            .ThenBy(reason => reason.Message, StringComparer.Ordinal)];
+        if (distinctReasons.Length == 0)
+        {
+            return;
+        }
+
+        console.MarkupLine("      [grey]Reasons[/]");
+        foreach (DependencyClassificationReason reason in distinctReasons)
+        {
+            console.MarkupLine($"        [grey]{reason.Code} ({reason.Kind}):[/] {Markup.Escape(reason.Message)}");
+            foreach (IGrouping<string, DependencyClassificationEvidence> evidenceGroup in reason.Evidence
+                         .GroupBy(evidence => evidence.Kind, StringComparer.Ordinal)
+                         .OrderBy(group => group.Key, StringComparer.Ordinal))
+            {
+                DependencyClassificationEvidence[] evidence = [.. evidenceGroup
+                    .DistinctBy(item => (item.Value, item.Detail))
+                    .OrderBy(item => item.Value, StringComparer.Ordinal)
+                    .ThenBy(item => item.Detail, StringComparer.Ordinal)];
+                console.MarkupLine($"          [grey]{Markup.Escape(evidenceGroup.Key)} evidence ({evidence.Length}):[/]");
+                foreach (DependencyClassificationEvidence item in evidence)
+                {
+                    console.MarkupLine($"            {Markup.Escape(FormatPathForDisplay(item.Value, workingDirectory))}");
+                }
+            }
+        }
+    }
+
+    private static void WriteContexts(
+        IAnsiConsole console,
+        IReadOnlyList<ContextDependencyClassification> contexts)
+    {
+        if (contexts.Count == 0)
+        {
+            return;
+        }
+
+        console.MarkupLine("      [grey]Contexts[/]");
+        foreach (string context in contexts
+                     .Select(FormatContext)
+                     .Distinct(StringComparer.Ordinal)
+                     .OrderBy(context => context, StringComparer.Ordinal))
+        {
+            console.MarkupLine($"        [grey]{Markup.Escape(context)}[/]");
+        }
+    }
+
+    private static string FormatContext(ContextDependencyClassification context)
+    {
+        return $"{context.Context.TargetFramework} / {context.Context.Configuration} / " +
+            $"{context.Context.Platform} / {context.Context.RuntimeIdentifier ?? "no RID"}: " +
+            $"{context.Classification?.ToString() ?? "absent"}";
     }
 
     internal static (string Symbol, string Color, string Label) ProjectStyle(AnalysisCompletion status, bool unicode)

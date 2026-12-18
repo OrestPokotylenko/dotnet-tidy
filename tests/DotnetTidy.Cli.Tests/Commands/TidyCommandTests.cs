@@ -125,6 +125,31 @@ public sealed class TidyCommandTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0, 1)]
+    [InlineData(3, 4)]
+    [InlineData(8, 9)]
+    public void ProgressPosition_UsesOneBasedCurrentProjectNumber(
+        int completedProjects,
+        int expectedPosition)
+    {
+        var progress = new AnalysisProgress(
+            AnalysisProgressStage.ProjectStarted,
+            "Application.csproj",
+            completedProjects,
+            TotalProjects: 9);
+
+        Assert.Equal(expectedPosition, ProgressReporter.GetCurrentProjectPosition(progress));
+    }
+
+    [Fact]
+    public void ProgressLine_UsesCurrentProjectWording()
+    {
+        Assert.Equal(
+            "Analyzing project 1/9: Application",
+            ProgressReporter.FormatProgressLine(1, 9, "Application"));
+    }
+
+    [Theory]
     [InlineData((int)AnalysisDiagnosticSeverity.Error, "Errors")]
     [InlineData((int)AnalysisDiagnosticSeverity.Warning, "Warnings")]
     public async Task InvokeAsync_WithSingleDiagnosticSeverity_UsesSpecificHeading(
@@ -216,6 +241,48 @@ public sealed class TidyCommandTests : IDisposable
         Assert.Contains("Package[preview]", output.Output);
         Assert.Contains("DTA[5003]: Missing [assets] for <App> & dependencies.", output.Output);
         Assert.Contains("Evidence [source] needs review.", verbose.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_VerboseDetails_GroupsEvidenceAndContextsDeterministically()
+    {
+        DependencyAnalysisResult analysis = CreateResult(
+            AnalysisCompletion.Complete,
+            DependencyClassification.PossiblyUnused);
+        ProjectAnalysisResult project = Assert.Single(analysis.Projects);
+        DependencyDeclarationClassification declaration = Assert.Single(project.Classification!.Declarations);
+        DependencyClassificationEvidence[] evidence =
+        [
+            new("Asset", "bin/Example.dll"),
+            new("Asset", "bin/Example.dll"),
+            new("Asset", "lib/Example.dll")
+        ];
+        DependencyClassificationReason reason = declaration.Reasons.Single() with
+        {
+            Evidence = evidence
+        };
+        ContextDependencyClassification context = Assert.Single(declaration.Contexts);
+        project = project with
+        {
+            Classification = project.Classification with
+            {
+                Declarations = [declaration with
+                {
+                    Reasons = [reason],
+                    Contexts = [context, context]
+                }]
+            }
+        };
+
+        CommandResult output = await InvokeAsync(analysis with { Projects = [project] }, "--verbose");
+
+        Assert.Contains("Reasons", output.Output);
+        Assert.Contains("Asset evidence (2)", output.Output);
+        Assert.Equal(1, output.Output.Split("bin/Example.dll").Length - 1);
+        Assert.Equal(1, output.Output.Split("net10.0 / Debug / AnyCPU / no RID: PossiblyUnused").Length - 1);
+        Assert.Contains("Declared at:", output.Output);
+        Assert.True(output.Output.IndexOf("Reasons", StringComparison.Ordinal) <
+            output.Output.IndexOf("Contexts", StringComparison.Ordinal));
     }
 
     [Fact]
