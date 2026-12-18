@@ -1,3 +1,4 @@
+using System.Reflection;
 using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Dependencies;
 using DotnetTidy.Core.Domain.Evaluation;
@@ -22,6 +23,9 @@ internal static class AssemblyDependencyMapper
         var projectCandidates = new Dictionary<
             string,
             List<AssemblyOriginCandidate>>(PathUtilities.Comparer);
+        var identityCandidates = new Dictionary<
+            string,
+            List<AssemblyOriginCandidate>>(StringComparer.Ordinal);
         List<AnalysisDiagnostic> diagnostics = [];
 
         foreach (DependencyNode dependency in graph.Nodes.Values)
@@ -34,6 +38,7 @@ internal static class AssemblyDependencyMapper
                     dependency,
                     graph.PackageFolders,
                     pathCandidates,
+                    identityCandidates,
                     diagnostics);
             }
             else if (dependency.Type == DependencyType.Project &&
@@ -60,6 +65,24 @@ internal static class AssemblyDependencyMapper
                 group => group.Key,
                 group => group.ToArray(),
                 PathUtilities.Comparer);
+
+        foreach (ResolvedAssemblyReference reference in resolvedReferences.References)
+        {
+            if (reference.Kind is not (ResolvedAssemblyReferenceKind.Framework or
+                ResolvedAssemblyReferenceKind.Explicit))
+            {
+                continue;
+            }
+
+            string? identity = TryGetIdentityKey(reference.Path);
+            if (identity is not null)
+            {
+                AddCandidate(
+                    identityCandidates,
+                    identity,
+                    CreateResolvedCandidate(reference));
+            }
+        }
 
         var mappings = new AssemblyDependencyMapping[
             assemblyUsage.Assemblies.Count];
@@ -89,6 +112,16 @@ internal static class AssemblyDependencyMapper
                             projectCandidates,
                             candidates);
                     }
+                }
+
+                // Exact path evidence is stronger than identity evidence. Only
+                // use the latter when no path-based owner was found.
+                if (candidates.Count == 0 &&
+                    identityCandidates.TryGetValue(
+                        GetIdentityKey(assembly.Identity),
+                        out var identityMatches))
+                {
+                    candidates.AddRange(identityMatches);
                 }
             }
 
@@ -127,7 +160,8 @@ internal static class AssemblyDependencyMapper
                         "AssemblyMapping",
                         "DTU1001",
                         AnalysisDiagnosticSeverity.Warning,
-                        $"Assembly '{assembly.Identity}' could not be associated with a reliable origin.")
+                        $"Assembly '{assembly.Identity}' could not be associated with a reliable origin. " +
+                        $"Roslyn path: '{assembly.Path ?? "<none>"}'.")
                 ],
                 AssemblyMappingStatus.Ambiguous =>
                 [
@@ -135,10 +169,13 @@ internal static class AssemblyDependencyMapper
                         "AssemblyMapping",
                         "DTU1002",
                         AnalysisDiagnosticSeverity.Warning,
-                        $"Assembly '{assembly.Identity}' has multiple possible origins.")
+                        $"Assembly '{assembly.Identity}' has multiple possible origins: " +
+                        string.Join(", ", orderedCandidates.Select(FormatCandidate)) + ".")
                 ],
                 _ => []
             };
+
+            diagnostics.AddRange(mappingDiagnostics);
 
             mappings[i] = new AssemblyDependencyMapping(
                 assembly,
@@ -166,6 +203,7 @@ internal static class AssemblyDependencyMapper
         DependencyNode dependency,
         IReadOnlyList<string> packageFolders,
         Dictionary<string, List<AssemblyOriginCandidate>> candidates,
+        Dictionary<string, List<AssemblyOriginCandidate>> identityCandidates,
         List<AnalysisDiagnostic> diagnostics)
     {
         if (dependency.PackagePath is null)
@@ -204,8 +242,89 @@ internal static class AssemblyDependencyMapper
                     ProjectPath: null);
 
                 AddCandidate(candidates, assetPath, candidate);
+
+                string? identity = TryGetIdentityKey(assetPath);
+                if (identity is not null)
+                {
+                    AddCandidate(identityCandidates, identity, candidate);
+                }
+                else if (File.Exists(assetPath))
+                {
+                    diagnostics.Add(new AnalysisDiagnostic(
+                        "AssemblyMapping",
+                        "DTU1005",
+                        AnalysisDiagnosticSeverity.Info,
+                        $"Assembly identity could not be read from package compile asset " +
+                        $"'{assetPath}'. Identity fallback was not used; physical-path " +
+                        "matching remains available."));
+                }
             }
         }
+    }
+
+    private static string GetIdentityKey(string identity)
+    {
+        try
+        {
+            return GetIdentityKey(new AssemblyName(identity));
+        }
+        catch (ArgumentException)
+        {
+            return identity;
+        }
+    }
+
+    private static string? TryGetIdentityKey(string path)
+    {
+        try
+        {
+            return GetIdentityKey(AssemblyName.GetAssemblyName(path));
+        }
+        catch (BadImageFormatException)
+        {
+            return null;
+        }
+        catch (FileLoadException)
+        {
+            return null;
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static string GetIdentityKey(AssemblyName identity)
+    {
+        byte[] token = identity.GetPublicKeyToken() ?? [];
+        return string.Join(
+            "|",
+            identity.Name ?? string.Empty,
+            identity.Version?.ToString() ?? string.Empty,
+            identity.CultureName ?? string.Empty,
+            Convert.ToHexString(token));
+    }
+
+    private static string FormatCandidate(AssemblyOriginCandidate candidate)
+    {
+        string owner = candidate.Kind switch
+        {
+            AssemblyOriginKind.Package =>
+                $"package '{candidate.DependencyId}' ({candidate.AssetPath})",
+            AssemblyOriginKind.Project =>
+                $"project '{candidate.ProjectPath ?? candidate.DependencyId}'",
+            _ => $"{candidate.Kind} ({candidate.AssetPath ?? "<none>"})"
+        };
+
+        return owner;
     }
 
     private static void AddResolvedCandidate(
@@ -242,14 +361,28 @@ internal static class AssemblyDependencyMapper
 
         if (kind is not null)
         {
-            candidates.Add(new AssemblyOriginCandidate(
-                kind.Value,
-                DependencyId: null,
-                DependencyVersion: null,
-                DependencyType: null,
-                path,
-                ProjectPath: null));
+            candidates.Add(CreateResolvedCandidate(reference, path));
         }
+    }
+
+    private static AssemblyOriginCandidate CreateResolvedCandidate(
+        ResolvedAssemblyReference reference,
+        string? path = null)
+    {
+        AssemblyOriginKind kind = reference.Kind switch
+        {
+            ResolvedAssemblyReferenceKind.Framework => AssemblyOriginKind.Framework,
+            ResolvedAssemblyReferenceKind.Explicit => AssemblyOriginKind.ExplicitReference,
+            _ => AssemblyOriginKind.Unknown
+        };
+
+        return new AssemblyOriginCandidate(
+            kind,
+            DependencyId: null,
+            DependencyVersion: null,
+            DependencyType: null,
+            path ?? reference.Path,
+            ProjectPath: null);
     }
 
     private static void AddCandidate(
