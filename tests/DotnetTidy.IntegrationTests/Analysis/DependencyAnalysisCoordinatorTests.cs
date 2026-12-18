@@ -42,12 +42,24 @@ public sealed class DependencyAnalysisCoordinatorTests
     public async Task AnalyzeAsync_AfterRestoreDoesNotRequireConsumerBuildOrChangeAfterBuild()
     {
         using TemporaryDotnetWorkspace workspace = new();
-        const string UsedPackageId = "DotnetTidy.Integration.RestoreOnlyUsed";
+        const string ReferencedProjectName = "RestoreOnlyLibrary";
 
-        TemporaryProject usedPackage = TemporaryProject.CreatePackageProject(
-            workspace.RootPath, UsedPackageId, "1.0.0");
-        await workspace.CreatePackageAsync(
-            usedPackage, TestContext.Current.CancellationToken);
+        TemporaryProject referencedProject = TemporaryProject.Create(
+            workspace.RootPath,
+            ReferencedProjectName,
+            new XDocument(
+                new XElement(
+                    "Project",
+                    new XAttribute("Sdk", "Microsoft.NET.Sdk"),
+                    new XElement(
+                        "PropertyGroup",
+                        new XElement("TargetFramework", "net10.0"),
+                        new XElement("NuGetAudit", "false")))),
+            new Dictionary<string, string>
+            {
+                ["Marker.cs"] =
+                    "namespace RestoreOnlyLibrary; public sealed class Marker { }"
+            });
 
         TemporaryProject consumer = TemporaryProject.Create(
             workspace.RootPath,
@@ -63,16 +75,16 @@ public sealed class DependencyAnalysisCoordinatorTests
                     new XElement(
                         "ItemGroup",
                         new XElement(
-                            "PackageReference",
-                            new XAttribute("Include", UsedPackageId),
-                            new XAttribute("Version", "1.0.0"))))),
+                            "ProjectReference",
+                            new XAttribute("Include", referencedProject.ProjectPath))))),
             new Dictionary<string, string>
             {
                 ["RestoreOnlyConsumer.cs"] =
-                    "namespace RestoreOnlyConsumer; internal sealed class Value { private readonly DotnetTidy.TestPackage.Marker _marker = new(); }"
+                    "namespace RestoreOnlyConsumer; internal sealed class Value { private readonly RestoreOnlyLibrary.Marker _marker = new(); }"
             });
 
         await RestoreAsync(workspace, consumer);
+        Assert.False(Directory.Exists(Path.Combine(referencedProject.DirectoryPath, "bin")));
         Assert.False(Directory.Exists(Path.Combine(consumer.DirectoryPath, "bin")));
 
         DependencyAnalysisResult beforeBuild =
@@ -90,7 +102,7 @@ public sealed class DependencyAnalysisCoordinatorTests
         Assert.Equal(
             DependencyClassification.Used,
             Assert.Single(classification.Declarations,
-                declaration => declaration.Id == UsedPackageId).Classification);
+                declaration => declaration.Id == referencedProject.ProjectPath).Classification);
 
         DotnetCommandResult build = await workspace.BuildAsync(
             consumer, TestContext.Current.CancellationToken);
