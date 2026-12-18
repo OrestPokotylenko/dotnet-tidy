@@ -134,6 +134,22 @@ internal static class DependencyClassificationReasonFactory
         }
     }
 
+    public static void AddRuntimeUsageEvidence(
+        IEnumerable<RuntimeUsageEvidence> evidence,
+        List<DependencyClassificationReason> reasons)
+    {
+        foreach (RuntimeUsageEvidence item in evidence)
+        {
+            reasons.Add(Create(
+                DependencyClassificationReasonCode.RuntimeUsageObserved,
+                DependencyClassificationReasonKind.Supporting,
+                item.Detail,
+                [new DependencyClassificationEvidence(
+                    "Source",
+                    item.SourcePath ?? "<unknown>") ]));
+        }
+    }
+
     public static void AddAssetReasons(
         DependencyAssets assets,
         List<DependencyClassificationReason> reasons)

@@ -14,4 +14,5 @@ internal sealed record DependencyUsage(
     ProjectReference? ProjectReference,
     IReadOnlyList<AssemblyDependencyMapping> Assemblies,
     IReadOnlyList<AnalysisDiagnostic> Diagnostics,
-    IReadOnlyList<DependencyParticipationEvidence>? ParticipationEvidence = null);
+    IReadOnlyList<DependencyParticipationEvidence>? ParticipationEvidence = null,
+    IReadOnlyList<RuntimeUsageEvidence>? RuntimeUsage = null);

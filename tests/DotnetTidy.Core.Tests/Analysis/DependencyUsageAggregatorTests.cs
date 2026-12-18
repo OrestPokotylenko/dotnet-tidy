@@ -155,6 +155,54 @@ public sealed class DependencyUsageAggregatorTests : IDisposable
     }
 
     [Fact]
+    public void Aggregate_WithAmbiguousOrMismatchedRuntimeEvidence_DoesNotPromoteUsage()
+    {
+        DependencyNode first = CreateRuntimePackage(
+            "First.Package",
+            ["runtimes/win-x64/native/shared.dll"]);
+        DependencyNode second = CreateRuntimePackage(
+            "Second.Package",
+            ["runtimes/win-x64/native/shared.dll"]);
+        DependencyNode managed = CreateRuntimePackage(
+            "Managed.Package",
+            ["runtime/Managed.dll"]);
+        DependencyGraph graph = CreateGraph([first, second, managed]);
+        EvaluatedTargetFramework evaluation = CreateEvaluation();
+        FrameworkUsageAnalysis usage = CreateUsage([]) with
+        {
+            RuntimeUsage =
+            [
+                new RuntimeUsageEvidence(
+                    RuntimeUsageKind.NativeLibraryLoad,
+                    "shared",
+                    "Consumer.cs",
+                    "NativeLibrary.Load loads 'shared'."),
+                new RuntimeUsageEvidence(
+                    RuntimeUsageKind.PInvoke,
+                    "Managed",
+                    "Consumer.cs",
+                    "DllImport specifies native library 'Managed'.")
+            ]
+        };
+        FrameworkAssemblyMappingAnalysis mappings = AssemblyDependencyMapper.Map(
+            evaluation,
+            graph,
+            usage,
+            CreateReferences(),
+            TestContext.Current.CancellationToken);
+
+        FrameworkDependencyUsageAnalysis result = DependencyUsageAggregator.Aggregate(
+            evaluation,
+            graph,
+            usage,
+            mappings,
+            TestContext.Current.CancellationToken);
+
+        Assert.All(result.Dependencies, dependency =>
+            Assert.Equal(DependencyUsageStatus.NotApplicable, dependency.Status));
+    }
+
+    [Fact]
     public void Aggregate_WithUsedTransitiveDependency_DoesNotMarkParentUsed()
     {
         string parentPath = CreateAsset("parent.package", "Parent.dll");
@@ -352,6 +400,32 @@ public sealed class DependencyUsageAggregatorTests : IDisposable
                 BuildTransitive: [],
                 BuildMultiTargeting: [],
                 Analyzers: analyzers ?? [],
+                ContentFiles: [],
+                RuntimeTargets: [],
+                Resources: [],
+                Tools: [],
+                HasLibraryInventory: true));
+    }
+
+    private static DependencyNode CreateRuntimePackage(
+        string id,
+        IReadOnlyList<string> native)
+    {
+        return new DependencyNode(
+            id,
+            "1.0.0",
+            DependencyType.Package,
+            IsDirectDependency: true,
+            PackagePath: id.ToLowerInvariant() + "/1.0.0",
+            ProjectPath: null,
+            new DependencyAssets(
+                Compile: [],
+                Runtime: native.Any(asset => asset.Contains("/native/", StringComparison.OrdinalIgnoreCase)) ? [] : native,
+                Native: native.Any(asset => asset.Contains("/native/", StringComparison.OrdinalIgnoreCase)) ? native : [],
+                Build: [],
+                BuildTransitive: [],
+                BuildMultiTargeting: [],
+                Analyzers: [],
                 ContentFiles: [],
                 RuntimeTargets: [],
                 Resources: [],

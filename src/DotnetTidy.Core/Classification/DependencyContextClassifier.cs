@@ -214,6 +214,11 @@ internal static class DependencyContextClassifier
                 reasons);
         }
 
+        if (usage is not null && usage.RuntimeUsage is { Count: > 0 })
+        {
+            AddRuntimeUsageEvidence(usage.RuntimeUsage, reasons);
+        }
+
         if (declaration is not null && exclusiveUsedTargetsByRoot.TryGetValue(
                 node.Id,
                 out List<string>? exclusiveTargets))

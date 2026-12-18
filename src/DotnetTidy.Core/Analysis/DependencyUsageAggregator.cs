@@ -26,7 +26,9 @@ internal static class DependencyUsageAggregator
                 assemblyUsage.Status,
                 mappings.Assemblies,
                 evaluation.ImportedFiles ?? [],
-                assemblyUsage.AnalyzerReferences ?? []));
+                assemblyUsage.AnalyzerReferences ?? [],
+                assemblyUsage.RuntimeUsage ?? [],
+                graph.Nodes.Values));
         }
 
         AddDeclarationOnlyProjectReferences(
@@ -72,7 +74,9 @@ internal static class DependencyUsageAggregator
         AnalysisStatus analysisStatus,
         IReadOnlyList<AssemblyDependencyMapping> mappings,
         IReadOnlyList<string> importedFiles,
-        IReadOnlyList<string> analyzerReferences)
+        IReadOnlyList<string> analyzerReferences,
+        IReadOnlyList<RuntimeUsageEvidence> runtimeUsage,
+        IEnumerable<DependencyNode> allDependencies)
     {
         AssemblyDependencyMapping[] associatedMappings = [.. mappings.Where(
             mapping => mapping.Candidates.Any(candidate =>
@@ -94,7 +98,8 @@ internal static class DependencyUsageAggregator
                     dependency,
                     packageFolders,
                     importedFiles,
-                    analyzerReferences));
+                    analyzerReferences),
+                []);
         }
 
         DependencyParticipationEvidence[] participationEvidence =
@@ -104,6 +109,23 @@ internal static class DependencyUsageAggregator
                 importedFiles,
                 analyzerReferences);
 
+        RuntimeUsageEvidence[] runtimeEvidence = GetRuntimeUsageEvidence(
+            dependency,
+            runtimeUsage,
+            allDependencies);
+
+        if (runtimeEvidence.Length > 0)
+        {
+            return CreateUsage(
+                dependency,
+                DependencyUsageStatus.NotUsed,
+                associatedMappings,
+                "DTU2012",
+                "A literal runtime or native load name matched an applicable dependency asset, but static analysis cannot prove that the runtime will resolve or require this package asset.",
+                participationEvidence,
+                runtimeEvidence);
+        }
+
         if (participationEvidence.Length > 0)
         {
             return CreateUsage(
@@ -112,7 +134,8 @@ internal static class DependencyUsageAggregator
                 associatedMappings,
                 "DTU2011",
                 "The dependency participates in the evaluated build or compilation outside ordinary source assembly usage.",
-                participationEvidence);
+                participationEvidence,
+                []);
         }
 
         bool hasReliableUsedAssembly = associatedMappings.Any(mapping =>
@@ -301,7 +324,8 @@ internal static class DependencyUsageAggregator
         IReadOnlyList<AssemblyDependencyMapping> mappings,
         string diagnosticId,
         string message,
-        IReadOnlyList<DependencyParticipationEvidence>? participationEvidence = null)
+        IReadOnlyList<DependencyParticipationEvidence>? participationEvidence = null,
+        IReadOnlyList<RuntimeUsageEvidence>? runtimeUsage = null)
     {
         return new DependencyUsage(
             dependency.Id,
@@ -322,7 +346,53 @@ internal static class DependencyUsageAggregator
                         : AnalysisDiagnosticSeverity.Info,
                     message)
             ],
-            participationEvidence ?? []);
+            participationEvidence ?? [],
+            runtimeUsage ?? []);
+    }
+
+    private static RuntimeUsageEvidence[] GetRuntimeUsageEvidence(
+        DependencyNode dependency,
+        IReadOnlyList<RuntimeUsageEvidence> runtimeUsage,
+        IEnumerable<DependencyNode> allDependencies)
+    {
+        if (dependency.Type != DependencyType.Package || runtimeUsage.Count == 0)
+        {
+            return [];
+        }
+
+        return [.. runtimeUsage
+            .Where(item => item.Name is not null)
+            .Select(item => (Evidence: item, Owners: FindOwners(item, allDependencies)))
+            .Where(item => item.Owners.Count == 1 &&
+                string.Equals(item.Owners[0], dependency.Id, StringComparison.OrdinalIgnoreCase))
+            .Select(item => item.Evidence)];
+    }
+
+    private static List<string> FindOwners(
+        RuntimeUsageEvidence evidence,
+        IEnumerable<DependencyNode> dependencies)
+    {
+        return [.. dependencies
+            .Where(node => node.Type == DependencyType.Package &&
+                GetAssetNames(node, evidence.Kind).Any(name =>
+                    string.Equals(name, Path.GetFileNameWithoutExtension(evidence.Name), StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, evidence.Name, StringComparison.OrdinalIgnoreCase)))
+            .Select(node => node.Id)
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
+    }
+
+    private static IEnumerable<string> GetAssetNames(
+        DependencyNode dependency,
+        RuntimeUsageKind kind)
+    {
+        IEnumerable<string> assets = kind is RuntimeUsageKind.PInvoke or RuntimeUsageKind.NativeLibraryLoad
+            ? dependency.Assets.Native.Concat(dependency.Assets.NativeRuntimeTargets ?? [])
+            : dependency.Assets.Runtime.Concat(dependency.Assets.RuntimeTargets.Except(
+                dependency.Assets.NativeRuntimeTargets ?? [],
+                StringComparer.OrdinalIgnoreCase));
+
+        return assets.Select(Path.GetFileNameWithoutExtension)
+            .Where(name => !string.IsNullOrWhiteSpace(name))!;
     }
 
     private static DependencyParticipationEvidence[] GetParticipationEvidence(

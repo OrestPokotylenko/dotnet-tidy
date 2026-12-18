@@ -168,6 +168,14 @@ internal static class AnalysisReporter
                 {
                     console.MarkupLine($"        [grey]{Markup.Escape(reason.Message)}[/]");
                 }
+
+                if (declaration.Reasons.Any(item => item.Code is
+                    DependencyClassificationReasonCode.RuntimeAssetsPresent or
+                    DependencyClassificationReasonCode.NativeAssetsPresent or
+                    DependencyClassificationReasonCode.RuntimeTargetsPresent))
+                {
+                    console.MarkupLine("        [grey]Runtime or native assets are applicable evidence, not proof of runtime usage; reflection, configuration, convention-based loading, and deployment behavior may be incomplete.[/]");
+                }
             }
         }
     }
