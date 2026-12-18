@@ -13,7 +13,7 @@ public sealed class RuntimeUsageAnalyzerTests
     [Fact]
     public void Analyze_RecordsHighConfidenceLiteralRuntimeAndNativeLoads()
     {
-        const string source = """
+        const string Source = """
             using System.Reflection;
             using System.Runtime.InteropServices;
             using System.Runtime.Loader;
@@ -34,7 +34,7 @@ public sealed class RuntimeUsageAnalyzerTests
 
         CSharpCompilation compilation = CSharpCompilation.Create(
             "RuntimeUsage",
-            [CSharpSyntaxTree.ParseText(source, cancellationToken: TestContext.Current.CancellationToken)],
+            [CSharpSyntaxTree.ParseText(Source, cancellationToken: TestContext.Current.CancellationToken)],
             [MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
              MetadataReference.CreateFromFile(typeof(DllImportAttribute).Assembly.Location),
              MetadataReference.CreateFromFile(typeof(AssemblyLoadContext).Assembly.Location)],
@@ -53,7 +53,7 @@ public sealed class RuntimeUsageAnalyzerTests
     [Fact]
     public void Analyze_IgnoresNonLiteralLoadNames()
     {
-        const string source = """
+        const string Source = """
             using System.Reflection;
             public static class Consumer
             {
@@ -62,7 +62,7 @@ public sealed class RuntimeUsageAnalyzerTests
             """;
         CSharpCompilation compilation = CSharpCompilation.Create(
             "RuntimeUsage",
-            [CSharpSyntaxTree.ParseText(source, cancellationToken: TestContext.Current.CancellationToken)],
+            [CSharpSyntaxTree.ParseText(Source, cancellationToken: TestContext.Current.CancellationToken)],
             [MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
              MetadataReference.CreateFromFile(typeof(Assembly).Assembly.Location)],
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
