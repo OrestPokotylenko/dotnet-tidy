@@ -1,3 +1,4 @@
+using System.Globalization;
 using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Evaluation;
 using DotnetTidy.Core.Evaluation;
@@ -439,7 +440,19 @@ internal static class AssemblyUsageAnalyzer
             Severity: diagnostic.Severity == DiagnosticSeverity.Error
                 ? AnalysisDiagnosticSeverity.Error
                 : AnalysisDiagnosticSeverity.Warning,
-            Message: diagnostic.ToString());
+            Message: diagnostic.GetMessage(CultureInfo.InvariantCulture),
+            Location: GetDiagnosticLocation(diagnostic));
+    }
+
+    private static string? GetDiagnosticLocation(Diagnostic diagnostic)
+    {
+        if (diagnostic.Location == Location.None || !diagnostic.Location.IsInSource)
+        {
+            return null;
+        }
+
+        FileLinePositionSpan span = diagnostic.Location.GetLineSpan();
+        return $"{span.Path}({span.StartLinePosition.Line + 1},{span.StartLinePosition.Character + 1})";
     }
 
     private static AnalysisDiagnostic CreateExceptionDiagnostic(
