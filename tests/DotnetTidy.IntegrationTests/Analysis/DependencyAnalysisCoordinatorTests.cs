@@ -24,7 +24,9 @@ public sealed class DependencyAnalysisCoordinatorTests
 
         ProjectAnalysisResult affected = Assert.Single(missing.Projects);
         Assert.Equal(AnalysisCompletion.Incomplete, affected.Completion);
-        Assert.Contains(affected.Diagnostics, diagnostic => diagnostic.Id == "DTA5004");
+        Assert.Contains(affected.Diagnostics, diagnostic =>
+            diagnostic.Id == "DTA5004" &&
+            diagnostic.Message.Contains("dotnet restore", StringComparison.Ordinal));
 
         await RestoreAsync(workspace, project);
         DependencyAnalysisResult restored = await DependencyAnalysisCoordinator.AnalyzeAsync(
@@ -34,6 +36,83 @@ public sealed class DependencyAnalysisCoordinatorTests
         Assert.Equal(AnalysisCompletion.Complete, Assert.Single(restored.Projects).Completion);
         Assert.DoesNotContain(restored.Projects.SelectMany(item => item.Diagnostics),
             diagnostic => diagnostic.Id == "DTA5004");
+    }
+
+    [Fact]
+    public async Task AnalyzeAsync_AfterRestoreDoesNotRequireConsumerBuildOrChangeAfterBuild()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        const string UsedPackageId = "DotnetTidy.Integration.RestoreOnlyUsed";
+
+        TemporaryProject usedPackage = TemporaryProject.CreatePackageProject(
+            workspace.RootPath, UsedPackageId, "1.0.0");
+        await workspace.CreatePackageAsync(
+            usedPackage, TestContext.Current.CancellationToken);
+
+        TemporaryProject consumer = TemporaryProject.Create(
+            workspace.RootPath,
+            "RestoreOnlyConsumer",
+            new XDocument(
+                new XElement(
+                    "Project",
+                    new XAttribute("Sdk", "Microsoft.NET.Sdk"),
+                    new XElement(
+                        "PropertyGroup",
+                        new XElement("TargetFramework", "net10.0"),
+                        new XElement("NuGetAudit", "false")),
+                    new XElement(
+                        "ItemGroup",
+                        new XElement(
+                            "PackageReference",
+                            new XAttribute("Include", UsedPackageId),
+                            new XAttribute("Version", "1.0.0"))))),
+            new Dictionary<string, string>
+            {
+                ["RestoreOnlyConsumer.cs"] =
+                    "namespace RestoreOnlyConsumer; internal sealed class Value { private readonly DotnetTidy.TestPackage.Marker _marker = new(); }"
+            });
+
+        await RestoreAsync(workspace, consumer);
+        Assert.False(Directory.Exists(Path.Combine(consumer.DirectoryPath, "bin")));
+
+        DependencyAnalysisResult beforeBuild =
+            await DependencyAnalysisCoordinator.AnalyzeAsync(
+                new DependencyAnalysisRequest(
+                    workspace.RootPath,
+                    ProjectPath: consumer.ProjectPath),
+                progress: null,
+                TestContext.Current.CancellationToken);
+
+        ProjectAnalysisResult projectResult = Assert.Single(beforeBuild.Projects);
+        Assert.Equal(AnalysisCompletion.Complete, projectResult.Completion);
+        ProjectDependencyClassificationAnalysis classification = Assert.IsType<
+            ProjectDependencyClassificationAnalysis>(projectResult.Classification);
+        Assert.Equal(
+            DependencyClassification.Used,
+            Assert.Single(classification.Declarations,
+                declaration => declaration.Id == UsedPackageId).Classification);
+
+        DotnetCommandResult build = await workspace.BuildAsync(
+            consumer, TestContext.Current.CancellationToken);
+        build.EnsureSuccess();
+
+        DependencyAnalysisResult afterBuild =
+            await DependencyAnalysisCoordinator.AnalyzeAsync(
+                new DependencyAnalysisRequest(
+                    workspace.RootPath,
+                    ProjectPath: consumer.ProjectPath),
+                progress: null,
+                TestContext.Current.CancellationToken);
+
+        ProjectAnalysisResult rebuiltProject = Assert.Single(afterBuild.Projects);
+        Assert.Equal(AnalysisCompletion.Complete, rebuiltProject.Completion);
+        ProjectDependencyClassificationAnalysis rebuiltClassification = Assert.IsType<
+            ProjectDependencyClassificationAnalysis>(rebuiltProject.Classification);
+        Assert.Equal(
+            classification.Declarations.Select(declaration =>
+                (declaration.Id, declaration.Classification)),
+            rebuiltClassification.Declarations.Select(declaration =>
+                (declaration.Id, declaration.Classification)));
     }
 
     [Fact]
