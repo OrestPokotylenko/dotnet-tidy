@@ -1,8 +1,8 @@
-using DotnetTidy.Core.Analysis.Roslyn;
-using DotnetTidy.Core.Domain.Analysis;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using DotnetTidy.Core.Analysis.Roslyn;
+using DotnetTidy.Core.Domain.Analysis;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
