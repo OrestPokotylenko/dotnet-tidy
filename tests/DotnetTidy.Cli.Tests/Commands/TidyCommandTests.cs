@@ -282,7 +282,10 @@ public sealed class TidyCommandTests : IDisposable
         CommandResult output = await InvokeAsync(analysis, "--verbose");
 
         Assert.Contains(
-            "Synthetic project-reference asset: bin/placeholder/Application.dll",
+            "Synthetic project-reference asset evidence (1):",
+            output.Output);
+        Assert.Contains(
+            "bin/placeholder/Application.dll",
             output.Output);
         Assert.DoesNotContain(
             "Asset: bin/placeholder/Application.dll",
