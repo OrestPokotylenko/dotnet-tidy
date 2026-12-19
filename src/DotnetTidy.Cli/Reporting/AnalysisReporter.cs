@@ -63,7 +63,7 @@ internal static class AnalysisReporter
                     $"[{color}]{label}[/]");
                 if (!verbose)
                 {
-                    WriteFindings(console, project, unicode);
+                    WriteFindings(console, project, workingDirectory, unicode);
                 }
             }
         }
@@ -133,6 +133,7 @@ internal static class AnalysisReporter
     private static void WriteFindings(
         IAnsiConsole console,
         ProjectAnalysisResult project,
+        string workingDirectory,
         bool unicode)
     {
         DependencyDeclarationClassification[] findings = [.. (project.Classification?.Declarations ?? [])
@@ -153,9 +154,7 @@ internal static class AnalysisReporter
                 .Select(context => context.Version!)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(version => version, StringComparer.OrdinalIgnoreCase));
-            string name = declaration.Identity.Type == DependencyType.Project
-                ? Path.GetFileNameWithoutExtension(declaration.Id)
-                : declaration.Id;
+            string name = FormatDependencyForDisplay(declaration, workingDirectory);
             console.MarkupLine($"      [{color}]{symbol} {label}[/] {Markup.Escape(name)}" +
                 (versions.Length == 0 ? "" : $" [grey]{Markup.Escape(versions)}[/]"));
             if (declaration.Classification == DependencyClassification.PossiblyUnused)
@@ -378,7 +377,8 @@ internal static class AnalysisReporter
                          .OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
             {
                 (string symbol, string color, string label) = ClassificationStyle(declaration.Classification, unicode);
-                console.MarkupLine($"    [{color}]{symbol} {label}[/] {Markup.Escape(declaration.Id)}");
+                string name = FormatDependencyForDisplay(declaration, workingDirectory);
+                console.MarkupLine($"    [{color}]{symbol} {label}[/] {Markup.Escape(name)}");
                 WriteReasons(console, declaration.Reasons, workingDirectory);
                 WriteContexts(console, declaration.Contexts);
                 if (declaration.Identity.SourceLine > 0)
@@ -389,6 +389,15 @@ internal static class AnalysisReporter
                 }
             }
         }
+    }
+
+    private static string FormatDependencyForDisplay(
+        DependencyDeclarationClassification declaration,
+        string workingDirectory)
+    {
+        return declaration.Identity.Type == DependencyType.Project
+            ? FormatPathForDisplay(declaration.Id, workingDirectory)
+            : declaration.Id;
     }
 
     private static string FormatPathForDisplay(string value, string workingDirectory)

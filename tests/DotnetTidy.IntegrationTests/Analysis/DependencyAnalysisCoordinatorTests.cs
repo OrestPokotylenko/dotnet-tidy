@@ -410,6 +410,41 @@ public sealed class DependencyAnalysisCoordinatorTests
     }
 
     [Fact]
+    public async Task CommandLine_WithUnusedProjectReference_DisplaysPathsRelativeToInvocationDirectory()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        string source = Path.Combine(workspace.RootPath, "src");
+        TemporaryProject domain = TemporaryProject.Create(source, "MyDomain", CreateProjectDocument());
+        XDocument document = CreateProjectDocument();
+        document.Root!.Add(new XElement(
+            "ItemGroup",
+            new XElement(
+                "ProjectReference",
+                new XAttribute("Include", "../MyDomain/MyDomain.csproj"))));
+        TemporaryProject app = TemporaryProject.Create(source, "MyApp", document);
+        await RestoreAsync(workspace, app);
+        string solutionPath = Path.Combine(source, "Example.slnx");
+        WriteSolution(solutionPath, app.ProjectPath, domain.ProjectPath);
+
+        DotnetCommandResult concise = await DotnetCommand.RunAsync(
+            source,
+            [typeof(TidyCommand).Assembly.Location, "--solution", solutionPath, "--check"],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+        DotnetCommandResult verbose = await DotnetCommand.RunAsync(
+            workspace.RootPath,
+            [typeof(TidyCommand).Assembly.Location, "--solution", solutionPath, "--verbose"],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+
+        concise.EnsureSuccess();
+        verbose.EnsureSuccess();
+        string reference = Path.Combine("MyDomain", "MyDomain.csproj");
+        Assert.Contains($"Possibly unused {reference}", concise.StandardOutput);
+        Assert.Contains($"Possibly unused {Path.Combine("src", reference)}", verbose.StandardOutput);
+        string declaration = Path.Combine("src", "MyApp", "MyApp.csproj");
+        Assert.Contains($"Declared at: {declaration}:8", verbose.StandardOutput);
+    }
+
+    [Fact]
     public async Task CommandLine_WithCheck_AnalyzesRestoredProjectEndToEnd()
     {
         using TemporaryDotnetWorkspace workspace = new();
