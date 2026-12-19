@@ -21,6 +21,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<Compile Remove="Evaluation\TestData\**\*" />
 		<None Remove="Discovery\TestData\**\*" />
 		<None Include="Discovery\TestData\**\*"
 		      CopyToOutputDirectory="PreserveNewest"
