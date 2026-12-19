@@ -410,6 +410,47 @@ public sealed class DependencyAnalysisCoordinatorTests
     }
 
     [Fact]
+    public async Task CommandLine_WithUnusedProjectReference_DisplaysPathsRelativeToInvocationDirectory()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        string source = Path.Combine(workspace.RootPath, "src");
+        TemporaryProject domain = TemporaryProject.Create(source, "MyDomain", CreateProjectDocument());
+        XDocument document = CreateProjectDocument();
+        document.Root!.Add(new XElement(
+            "ItemGroup",
+            new XElement(
+                "ProjectReference",
+                new XAttribute("Include", "../MyDomain/MyDomain.csproj"))));
+        TemporaryProject app = TemporaryProject.Create(source, "MyApp", document);
+        const string SolutionName = "Example.slnx";
+        WriteSolution(Path.Combine(source, SolutionName), app.ProjectPath, domain.ProjectPath);
+
+        // Resolve the solution from each process's working directory even when the temp path is a symlink.
+        DotnetCommandResult restore = await DotnetCommand.RunAsync(
+            source,
+            ["restore", SolutionName, "--configfile", workspace.NuGetConfigPath, "--packages", workspace.PackageCachePath],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+        restore.EnsureSuccess();
+
+        DotnetCommandResult concise = await DotnetCommand.RunAsync(
+            source,
+            [typeof(TidyCommand).Assembly.Location, "--solution", SolutionName, "--check"],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+        DotnetCommandResult verbose = await DotnetCommand.RunAsync(
+            workspace.RootPath,
+            [typeof(TidyCommand).Assembly.Location, "--solution", Path.Combine("src", SolutionName), "--verbose"],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+
+        concise.EnsureSuccess();
+        verbose.EnsureSuccess();
+        string reference = Path.Combine("MyDomain", "MyDomain.csproj");
+        Assert.Contains($"Possibly unused {reference}", concise.StandardOutput);
+        Assert.Contains($"Possibly unused {Path.Combine("src", reference)}", verbose.StandardOutput);
+        string declaration = Path.Combine("src", "MyApp", "MyApp.csproj");
+        Assert.Contains($"Declared at: {declaration}:8", verbose.StandardOutput);
+    }
+
+    [Fact]
     public async Task CommandLine_WithCheck_AnalyzesRestoredProjectEndToEnd()
     {
         using TemporaryDotnetWorkspace workspace = new();

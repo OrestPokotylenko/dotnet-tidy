@@ -208,7 +208,7 @@ public sealed class TidyCommandTests : IDisposable
                     "CS8618",
                     AnalysisDiagnosticSeverity.Warning,
                     "Non-nullable field must contain a non-null value when exiting constructor.",
-                    Location: "First.cs(10,5)"),
+                    Location: Path.Combine(_workingDirectory, "First.cs(10,5)")),
                 new AnalysisDiagnostic(
                     "Compiler",
                     "CS8618",
@@ -248,7 +248,7 @@ public sealed class TidyCommandTests : IDisposable
         Assert.Contains("3 occurrences across 2 projects.", normal.Output);
         Assert.DoesNotContain("First.cs(10,5)", normal.Output);
         Assert.Contains("3 occurrences across 2 projects.", verbose.Output);
-        Assert.Contains("First.cs(10,5): First", verbose.Output);
+        Assert.Contains(Path.Combine(_workingDirectory, "First.cs(10,5): First"), verbose.Output);
         Assert.Contains("First.cs(20,5): First", verbose.Output);
         Assert.Contains("Second.cs(30,5): Second", verbose.Output);
     }
@@ -545,6 +545,77 @@ public sealed class TidyCommandTests : IDisposable
         Assert.Equal(0, result.ExitCode);
         Assert.Contains(Path.Combine("src", "App.csproj"), result.Output);
         Assert.Contains(Path.Combine("tests", "App.csproj"), result.Output);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvokeAsync_WithProjectReferences_FormatsDependencyPathsFromWorkingDirectory(bool verbose)
+    {
+        DependencyAnalysisResult analysis = CreateResult(
+            AnalysisCompletion.Complete,
+            DependencyClassification.PossiblyUnused);
+        ProjectAnalysisResult project = Assert.Single(analysis.Projects);
+        DependencyDeclarationClassification package = Assert.Single(project.Classification!.Declarations);
+
+        string first = Path.Combine("src", "My[Lib].csproj");
+        string second = Path.Combine("tests", "My[Lib].csproj");
+        string external = Path.GetFullPath(Path.Combine(_workingDirectory, "..", "Shared.csproj"));
+        string relative = Path.Combine("..", "Relative.csproj");
+        List<(string Id, string Display)> references =
+        [
+            (Path.Combine(_workingDirectory, first), first),
+            (Path.Combine(_workingDirectory, second), second),
+            (external, external),
+            (relative, relative)
+        ];
+        if (OperatingSystem.IsWindows())
+        {
+            string other = _workingDirectory.StartsWith(@"C:\", StringComparison.OrdinalIgnoreCase)
+                ? @"D:\Other.csproj"
+                : @"C:\Other.csproj";
+            references.Add((other, other));
+        }
+
+        List<DependencyDeclarationClassification> declarations = [package];
+        foreach (var reference in references)
+        {
+            declarations.Add(package with
+            {
+                Id = reference.Id,
+                Identity = package.Identity with
+                {
+                    Type = DependencyType.Project,
+                    CanonicalDependencyId = reference.Id.ToUpperInvariant()
+                }
+            });
+        }
+        project = project with
+        {
+            Classification = project.Classification with
+            {
+                Declarations = declarations
+            }
+        };
+        CommandResult result = await InvokeAsync(
+            analysis with
+            {
+                Projects = [project]
+            },
+            verbose ? "--verbose" : "--check");
+
+        Assert.Equal(0, result.ExitCode);
+        string suffix = verbose ? "" : " 1.0.0";
+        Assert.Contains($"Possibly unused Example.Package{suffix}", result.Output);
+        foreach (var reference in references)
+        {
+            Assert.Contains($"Possibly unused {reference.Display}{suffix}", result.Output);
+        }
+
+        if (verbose)
+        {
+            Assert.Contains("Declared at: App.csproj:10", result.Output);
+        }
     }
 
     [Fact]
