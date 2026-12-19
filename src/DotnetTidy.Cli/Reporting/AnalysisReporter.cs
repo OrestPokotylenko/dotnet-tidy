@@ -59,7 +59,7 @@ internal static class AnalysisReporter
             {
                 (string symbol, string color, string label) = ProjectStyle(project.Completion, unicode);
                 string name = names[project.ProjectPath];
-                console.MarkupLine($"  [{color}]{symbol}[/] {Markup.Escape(name.PadRight(nameWidth))}  " +
+                WriteIndented(console, 2, $"[{color}]{symbol}[/] {Markup.Escape(name.PadRight(nameWidth))}  " +
                     $"[{color}]{label}[/]");
                 if (!verbose)
                 {
@@ -130,6 +130,33 @@ internal static class AnalysisReporter
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     }
 
+    private static void WriteIndented(IAnsiConsole console, int indent, string markup)
+    {
+        int width = console.Profile.Width;
+        int padding = Math.Min(indent, Math.Max(0, width - 2));
+        // Avoid right-padding short redirected lines, including embedded line breaks.
+        if (!console.Profile.Capabilities.Interactive && markup.Length <= (width - padding) / 2)
+        {
+            string prefix = new(' ', padding);
+            console.MarkupLine(prefix + markup.ReplaceLineEndings(Environment.NewLine + prefix));
+            return;
+        }
+
+        console.Write(new Padder(new Markup(markup.ReplaceLineEndings()), new Padding(padding, 0, 0, 0))
+        {
+            Expand = false
+        });
+    }
+
+    private static string FormatVersions(DependencyDeclarationClassification declaration)
+    {
+        return string.Join(", ", declaration.Contexts
+            .Where(context => context.Presence == DependencyPresence.Present && context.Version is not null)
+            .Select(context => context.Version!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(version => version, StringComparer.OrdinalIgnoreCase));
+    }
+
     private static void WriteFindings(
         IAnsiConsole console,
         ProjectAnalysisResult project,
@@ -149,13 +176,9 @@ internal static class AnalysisReporter
         {
             (string symbol, string color, string label) = ClassificationStyle(
                 declaration.Classification, unicode);
-            string versions = string.Join(", ", declaration.Contexts
-                .Where(context => context.Presence == DependencyPresence.Present && context.Version is not null)
-                .Select(context => context.Version!)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(version => version, StringComparer.OrdinalIgnoreCase));
+            string versions = FormatVersions(declaration);
             string name = FormatDependencyForDisplay(declaration, workingDirectory);
-            console.MarkupLine($"      [{color}]{symbol} {label}[/] {Markup.Escape(name)}" +
+            WriteIndented(console, 6, $"[{color}]{symbol} {label}[/] {Markup.Escape(name)}" +
                 (versions.Length == 0 ? "" : $" [grey]{Markup.Escape(versions)}[/]"));
             if (declaration.Classification == DependencyClassification.PossiblyUnused)
             {
@@ -165,7 +188,7 @@ internal static class AnalysisReporter
                         DependencyClassificationReasonCode.ReferenceOutputAssemblyDisabled);
                 if (reason is not null)
                 {
-                    console.MarkupLine($"        [grey]{Markup.Escape(reason.Message)}[/]");
+                    WriteIndented(console, 8, $"[grey]{Markup.Escape(reason.Message)}[/]");
                 }
 
                 if (declaration.Reasons.Any(item => item.Code is
@@ -173,7 +196,7 @@ internal static class AnalysisReporter
                     DependencyClassificationReasonCode.NativeAssetsPresent or
                     DependencyClassificationReasonCode.RuntimeTargetsPresent))
                 {
-                    console.MarkupLine("        [grey]Runtime or native assets are applicable evidence, not proof of runtime usage; reflection, configuration, convention-based loading, and deployment behavior may be incomplete.[/]");
+                    WriteIndented(console, 8, "[grey]Runtime or native assets are applicable evidence, not proof of runtime usage; reflection, configuration, convention-based loading, and deployment behavior may be incomplete.[/]");
                 }
             }
         }
@@ -221,14 +244,14 @@ internal static class AnalysisReporter
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(name => name, StringComparer.Ordinal)];
             int occurrenceCount = group.Count();
-            console.MarkupLine($"  [{color}]{label}[/] " +
+            WriteIndented(console, 2, $"[{color}]{label}[/] " +
                 (group.Key.Id is null ? "" : $"{Markup.Escape(group.Key.Id)}: ") +
                 location + Markup.Escape(group.Key.Message));
             if (compilerWarning)
             {
                 string compilerWarningCount = $"{occurrenceCount} {(occurrenceCount == 1 ? "occurrence" : "occurrences")} across " +
                     $"{affected.Length} {(affected.Length == 1 ? "project" : "projects")}.";
-                console.MarkupLine($"    [grey]{Markup.Escape(compilerWarningCount)}[/]");
+                WriteIndented(console, 4, $"[grey]{Markup.Escape(compilerWarningCount)}[/]");
                 if (verbose)
                 {
                     foreach (var item in group.OrderBy(item => item.Diagnostic.Location, StringComparer.Ordinal))
@@ -236,7 +259,7 @@ internal static class AnalysisReporter
                         string detailLocation = item.Diagnostic.Location is null
                             ? "Location unavailable"
                             : item.Diagnostic.Location;
-                        console.MarkupLine($"    [grey]{Markup.Escape(detailLocation)}: " +
+                        WriteIndented(console, 4, $"[grey]{Markup.Escape(detailLocation)}: " +
                             $"{Markup.Escape(names[item.Project.ProjectPath])}[/]");
                     }
                 }
@@ -252,9 +275,9 @@ internal static class AnalysisReporter
                         IsSuppressedUnknown(project, declaration)) ?? 0 : 0);
             string count = $"Affects {affected.Length} {(affected.Length == 1 ? "project" : "projects")}" +
                 (suppressed == 0 ? "" : $" and {suppressed} dependency {(suppressed == 1 ? "finding" : "findings")}");
-            console.MarkupLine(verbose
-                ? $"    [grey]{Markup.Escape(count)}: {Markup.Escape(string.Join(", ", affected))}[/]"
-                : $"    [grey]{Markup.Escape(count)}.[/]");
+            WriteIndented(console, 4, verbose
+                ? $"[grey]{Markup.Escape(count)}: {Markup.Escape(string.Join(", ", affected))}[/]"
+                : $"[grey]{Markup.Escape(count)}.[/]");
             if (verbose && group.Key.Source is "NuGetAudit" or "NuGetAuditAvailability" or "NuGetAssets")
             {
                 string[] contexts = [.. group
@@ -267,7 +290,7 @@ internal static class AnalysisReporter
                     .OrderBy(context => context, StringComparer.Ordinal)];
                 if (contexts.Length > 0)
                 {
-                    console.MarkupLine($"    [grey]Contexts: {Markup.Escape(string.Join(", ", contexts))}[/]");
+                    WriteIndented(console, 4, $"[grey]Contexts: {Markup.Escape(string.Join(", ", contexts))}[/]");
                 }
             }
         }
@@ -331,7 +354,7 @@ internal static class AnalysisReporter
 
     private static void WriteCount(IAnsiConsole console, string name, int count, string color)
     {
-        console.MarkupLine($"  [{color}]{Markup.Escape(name.PadRight(18))} {count}[/]");
+        WriteIndented(console, 2, $"[{color}]{Markup.Escape(name.PadRight(18))} {count}[/]");
     }
 
     private static bool IsGraphFailure(ProjectAnalysisResult project)
@@ -359,33 +382,41 @@ internal static class AnalysisReporter
         string workingDirectory,
         bool unicode)
     {
+        if (result.MSBuildInstance is null &&
+            !result.Projects.Any(project => project.Classification?.Declarations.Count > 0))
+        {
+            return;
+        }
+
         console.MarkupLine("[bold]Details[/]");
         if (result.MSBuildInstance is not null)
         {
-            console.MarkupLine($"  [grey]MSBuild {result.MSBuildInstance.Version}: {Markup.Escape(result.MSBuildInstance.MSBuildPath)}[/]");
+            WriteIndented(console, 2, $"[grey]MSBuild {result.MSBuildInstance.Version}: {Markup.Escape(result.MSBuildInstance.MSBuildPath)}[/]");
         }
 
         foreach (ProjectAnalysisResult project in result.Projects)
         {
-            if (project.Classification is null)
+            if (project.Classification is null || project.Classification.Declarations.Count == 0)
             {
                 continue;
             }
 
-            console.MarkupLine($"  [bold]{Markup.Escape(names[project.ProjectPath])}[/]");
+            WriteIndented(console, 2, $"[bold]{Markup.Escape(names[project.ProjectPath])}[/]");
             foreach (DependencyDeclarationClassification declaration in project.Classification.Declarations
                          .OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
             {
                 (string symbol, string color, string label) = ClassificationStyle(declaration.Classification, unicode);
                 string name = FormatDependencyForDisplay(declaration, workingDirectory);
-                console.MarkupLine($"    [{color}]{symbol} {label}[/] {Markup.Escape(name)}");
+                string versions = declaration.Identity.Type == DependencyType.Package ? FormatVersions(declaration) : "";
+                WriteIndented(console, 4, $"[{color}]{symbol} {label}[/] {Markup.Escape(name)}" +
+                    (versions.Length == 0 ? "" : $" [grey]{Markup.Escape(versions)}[/]"));
                 WriteReasons(console, declaration.Reasons, workingDirectory);
                 WriteContexts(console, declaration.Contexts);
                 if (declaration.Identity.SourceLine > 0)
                 {
                     string sourcePath = declaration.SourceFilePath ??
                         declaration.Identity.CanonicalSourceFilePath;
-                    console.MarkupLine($"      [grey]Declared at: {Markup.Escape(FormatPathForDisplay(sourcePath, workingDirectory))}:{declaration.Identity.SourceLine}[/]");
+                    WriteIndented(console, 6, $"[grey]Declared at: {Markup.Escape(FormatPathForDisplay(sourcePath, workingDirectory))}:{declaration.Identity.SourceLine}[/]");
                 }
             }
         }
@@ -431,7 +462,7 @@ internal static class AnalysisReporter
             return;
         }
 
-        console.MarkupLine("      [grey]Reasons[/]");
+        WriteIndented(console, 6, "[grey]Reasons[/]");
         foreach (var group in reasons
                      .GroupBy(reason => (reason.Code, reason.Kind, reason.Message))
                      .OrderBy(group => group.Key.Code)
@@ -439,7 +470,7 @@ internal static class AnalysisReporter
                      .ThenBy(group => group.Key.Kind))
         {
             var reason = group.Key;
-            console.MarkupLine($"        [grey]{reason.Code} ({reason.Kind}):[/] {Markup.Escape(reason.Message)}");
+            WriteIndented(console, 8, $"[grey]{reason.Code} ({reason.Kind}):[/] {Markup.Escape(reason.Message)}");
             foreach (IGrouping<string, DependencyClassificationEvidence> evidenceGroup in group
                          .SelectMany(item => item.Evidence)
                          .GroupBy(evidence => evidence.Kind, StringComparer.Ordinal)
@@ -449,16 +480,89 @@ internal static class AnalysisReporter
                     .DistinctBy(item => (item.Value, item.Detail))
                     .OrderBy(item => item.Value, StringComparer.Ordinal)
                     .ThenBy(item => item.Detail, StringComparer.Ordinal)];
-                console.MarkupLine($"          [grey]{Markup.Escape(evidenceGroup.Key)} evidence ({evidence.Length}):[/]");
-                foreach (DependencyClassificationEvidence item in evidence)
+                WriteIndented(console, 10, $"[grey]{Markup.Escape(evidenceGroup.Key)} evidence ({evidence.Length}):[/]");
+                if (evidenceGroup.Key == "Asset" && reason.Code is
+                    DependencyClassificationReasonCode.AnalyzerOrSourceGeneratorAssetsPresent or
+                    DependencyClassificationReasonCode.AnalyzerParticipationObserved or
+                    DependencyClassificationReasonCode.ResourceAssetsPresent)
                 {
-                    console.MarkupLine($"            {Markup.Escape(FormatPathForDisplay(item.Value, workingDirectory))}");
-                    if (item.Kind == "Diagnostic" && !string.IsNullOrWhiteSpace(item.Detail))
+                    WriteAssetsWithLocalizedResources(console, evidence, workingDirectory);
+                    continue;
+                }
+
+                foreach (var values in evidence.GroupBy(item => item.Value, StringComparer.Ordinal))
+                {
+                    WriteIndented(console, 12, Markup.Escape(FormatPathForDisplay(values.Key, workingDirectory)));
+                    if (evidenceGroup.Key == "Assembly" && values.Count() > 1)
                     {
-                        console.MarkupLine($"              {Markup.Escape(item.Detail)}");
+                        foreach (var item in values)
+                        {
+                            string path = string.IsNullOrWhiteSpace(item.Detail)
+                                ? "Path unavailable"
+                                : FormatPathForDisplay(item.Detail, workingDirectory);
+                            WriteIndented(console, 14, Markup.Escape(path));
+                        }
+                    }
+                    else if (evidenceGroup.Key == "Diagnostic")
+                    {
+                        foreach (var item in values)
+                        {
+                            if (!string.IsNullOrWhiteSpace(item.Detail))
+                            {
+                                WriteIndented(console, 14, Markup.Escape(item.Detail));
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    private static void WriteAssetsWithLocalizedResources(
+        IAnsiConsole console,
+        DependencyClassificationEvidence[] evidence,
+        string workingDirectory)
+    {
+        var resources = new Dictionary<(string Directory, string File), List<string>>();
+        foreach (var item in evidence)
+        {
+            string path = item.Value;
+            // NuGet inventory paths use forward slashes. Keep unrecognized layouts verbatim.
+            int file = path.LastIndexOf('/');
+            if (file > 0 && path.EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase))
+            {
+                int parent = path.LastIndexOf('/', file - 1);
+                string culture = path[(parent + 1)..file];
+                if (parent >= 0 && System.Text.RegularExpressions.Regex.IsMatch(
+                    culture, @"\A[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*\z"))
+                {
+                    var key = (path[..parent], path[(file + 1)..]);
+                    if (!resources.TryGetValue(key, out var cultures))
+                    {
+                        cultures = [];
+                        resources.Add(key, cultures);
+                    }
+
+                    cultures.Add(culture);
+                    continue;
+                }
+            }
+
+            WriteIndented(console, 12, Markup.Escape(FormatPathForDisplay(path, workingDirectory)));
+        }
+
+        foreach (var group in resources.OrderBy(pair => pair.Key.Directory, StringComparer.Ordinal)
+                     .ThenBy(pair => pair.Key.File, StringComparer.Ordinal))
+        {
+            if (group.Value.Count == 1)
+            {
+                WriteIndented(console, 12, Markup.Escape($"{group.Key.Directory}/{group.Value[0]}/{group.Key.File}"));
+                continue;
+            }
+
+            string cultures = string.Join(", ", group.Value);
+            string path = $"{group.Key.Directory}/{{{cultures}}}/{group.Key.File}";
+            WriteIndented(console, 12, $"[grey]Localized resources ({group.Value.Count}):[/] {Markup.Escape(path)}");
         }
     }
 
@@ -471,13 +575,13 @@ internal static class AnalysisReporter
             return;
         }
 
-        console.MarkupLine("      [grey]Contexts[/]");
+        WriteIndented(console, 6, "[grey]Contexts[/]");
         foreach (string context in contexts
                      .Select(FormatContext)
                      .Distinct(StringComparer.Ordinal)
                      .OrderBy(context => context, StringComparer.Ordinal))
         {
-            console.MarkupLine($"        [grey]{Markup.Escape(context)}[/]");
+            WriteIndented(console, 8, $"[grey]{Markup.Escape(context)}[/]");
         }
     }
 

@@ -448,6 +448,52 @@ public sealed class DependencyAnalysisCoordinatorTests
         Assert.Contains($"Possibly unused {Path.Combine("src", reference)}", verbose.StandardOutput);
         string declaration = Path.Combine("src", "MyApp", "MyApp.csproj");
         Assert.Contains($"Declared at: {declaration}:8", verbose.StandardOutput);
+        Assert.Contains("MyDomain", verbose.StandardOutput.Split("Details")[0]);
+        Assert.DoesNotContain("  MyDomain" + Environment.NewLine, verbose.StandardOutput.Split("Details")[1]);
+    }
+
+    [Fact]
+    public async Task CommandLine_VerboseGroupsRestoredAnalyzerAndPackageResourcesDeterministically()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        const string PackageId = "DotnetTidy.Integration.Localized";
+        TemporaryProject package = TemporaryProject.CreatePackageProject(workspace.RootPath, PackageId, "1.2.3");
+        XDocument document = XDocument.Load(package.ProjectPath);
+        // Use the locally built assembly for both analyzer inventory and package resource paths.
+        document.Root!.Add(new XElement("ItemGroup",
+            new XElement("None",
+                new XAttribute("Include", "bin/Release/net10.0/PackageSource.dll"),
+                new XAttribute("Pack", "true"),
+                new XAttribute("PackagePath", "analyzers/dotnet/cs/PackageSource.dll;" +
+                    "analyzers/dotnet/cs/fr/PackageSource.resources.dll;" +
+                    "analyzers/dotnet/cs/de/PackageSource.resources.dll;" +
+                    "lib/net10.0/fr/PackageSource.resources.dll;" +
+                    "lib/net10.0/de/PackageSource.resources.dll"))));
+        document.Save(package.ProjectPath);
+        await workspace.CreatePackageAsync(package, TestContext.Current.CancellationToken);
+        TemporaryProject consumer = TemporaryProject.CreateConsumerProject(workspace.RootPath, PackageId, "1.2.3");
+        await RestoreAsync(workspace, consumer);
+
+        async Task<string> RunAsync()
+        {
+            DotnetCommandResult result = await DotnetCommand.RunAsync(
+                workspace.RootPath,
+                [typeof(TidyCommand).Assembly.Location, "--project", consumer.ProjectPath, "--verbose"],
+                workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+            result.EnsureSuccess();
+            return result.StandardOutput;
+        }
+
+        string output = await RunAsync();
+        Assert.Equal(output, await RunAsync());
+        Assert.DoesNotContain('\u001b', output);
+        Assert.Contains($"{PackageId} 1.2.3", output);
+        Assert.Contains("Asset evidence (3)", output);
+        Assert.Contains("analyzers/dotnet/cs/PackageSource.dll", output);
+        Assert.Contains("Localized resources (2): analyzers/dotnet/cs/{de, fr}/PackageSource.resources.dll", output);
+        Assert.Contains("ResourceAssetsPresent (Blocking)", output);
+        Assert.Contains("Asset evidence (2)", output);
+        Assert.Contains("Localized resources (2): lib/net10.0/{de, fr}/PackageSource.resources.dll", output);
     }
 
     [Fact]
