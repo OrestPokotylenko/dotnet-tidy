@@ -422,17 +422,23 @@ public sealed class DependencyAnalysisCoordinatorTests
                 "ProjectReference",
                 new XAttribute("Include", "../MyDomain/MyDomain.csproj"))));
         TemporaryProject app = TemporaryProject.Create(source, "MyApp", document);
-        await RestoreAsync(workspace, app);
-        string solutionPath = Path.Combine(source, "Example.slnx");
-        WriteSolution(solutionPath, app.ProjectPath, domain.ProjectPath);
+        const string SolutionName = "Example.slnx";
+        WriteSolution(Path.Combine(source, SolutionName), app.ProjectPath, domain.ProjectPath);
+
+        // Resolve the solution from each process's working directory even when the temp path is a symlink.
+        DotnetCommandResult restore = await DotnetCommand.RunAsync(
+            source,
+            ["restore", SolutionName, "--configfile", workspace.NuGetConfigPath, "--packages", workspace.PackageCachePath],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+        restore.EnsureSuccess();
 
         DotnetCommandResult concise = await DotnetCommand.RunAsync(
             source,
-            [typeof(TidyCommand).Assembly.Location, "--solution", solutionPath, "--check"],
+            [typeof(TidyCommand).Assembly.Location, "--solution", SolutionName, "--check"],
             workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
         DotnetCommandResult verbose = await DotnetCommand.RunAsync(
             workspace.RootPath,
-            [typeof(TidyCommand).Assembly.Location, "--solution", solutionPath, "--verbose"],
+            [typeof(TidyCommand).Assembly.Location, "--solution", Path.Combine("src", SolutionName), "--verbose"],
             workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
 
         concise.EnsureSuccess();
