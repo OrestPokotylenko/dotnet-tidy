@@ -141,6 +141,28 @@ passes even when it reports `PossiblyUnused` warnings.
   compilation.
 - **Multiple targets found:** use `--project` or `--solution` explicitly.
 
+### Windows PATH growth after integration tests
+
+Older integration tests gave each workspace a fresh `DOTNET_CLI_HOME`. During
+first use, the .NET SDK could append that workspace's tools directory to the
+persistent user PATH. Deleting the workspace left the entry behind. The test
+launcher now sets `DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false` for every child.
+The published tool does not create these test workspaces. See [#56](https://github.com/OrestPokotylenko/dotnet-tidy/issues/56).
+
+If you ran affected tests, stop them and back up your original **user** PATH
+before editing it. In Windows **Environment Variables**, review **User variables**
+→ **Path**. Remove only confirmed obsolete entries matching this entire pattern
+under your temporary directory, where the ID is exactly 32 hexadecimal digits.
+
+```text
+%TEMP%\DotnetTidy.IntegrationTests\<id>\dotnet-home\.dotnet\tools
+```
+
+The temporary directory may appear as an absolute path. Preserve all unrelated
+entries, their order, and `%USERPROFILE%\.dotnet\tools`. Leave the system PATH
+untouched. Avoid bulk replacements or copying the combined process PATH into
+the user PATH. Sign out and back in to refresh inherited values.
+
 ## Development
 
 ```shell
