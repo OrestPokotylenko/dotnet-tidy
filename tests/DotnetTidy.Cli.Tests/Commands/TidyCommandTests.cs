@@ -550,13 +550,14 @@ public sealed class TidyCommandTests : IDisposable
                 Reasons = [declaration.Reasons.Single() with
                 {
                     Evidence = [new("Assembly", "Example[Lib]", Path.Combine(_workingDirectory, "Z.dll")),
-                        new("Assembly", "Example[Lib]", "A.dll"), new("Assembly", "Example[Lib]", "A.dll")]
+                        new("Assembly", "Example[Lib]", Path.Combine(_workingDirectory, "A.dll")),
+                        new("Assembly", "Example[Lib]", "M.dll"), new("Assembly", "Example[Lib]", "M.dll")]
                 }]
             };
         });
         string output = (await InvokeAsync(analysis, "--verbose")).Output.ReplaceLineEndings("\n");
         Assert.Contains("Used Example.Package 1.0.0, 2.0.0\n", output);
-        Assert.Contains("Assembly evidence (2):\n            Example[Lib]\n              A.dll\n              Z.dll", output);
+        Assert.Contains("Assembly evidence (3):\n            Example[Lib]\n              A.dll\n              M.dll\n              Z.dll", output);
         Assert.Equal(1, output.Split("Example[Lib]").Length - 1);
     }
 

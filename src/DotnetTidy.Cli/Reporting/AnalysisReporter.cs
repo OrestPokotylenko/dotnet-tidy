@@ -495,11 +495,13 @@ internal static class AnalysisReporter
                     WriteIndented(console, 12, Markup.Escape(FormatPathForDisplay(values.Key, workingDirectory)));
                     if (evidenceGroup.Key == "Assembly" && values.Count() > 1)
                     {
-                        foreach (var item in values)
-                        {
-                            string path = string.IsNullOrWhiteSpace(item.Detail)
+                        // Sort after relativizing so drive letters and Unix roots cannot change display order.
+                        var paths = values.Select(item => string.IsNullOrWhiteSpace(item.Detail)
                                 ? "Path unavailable"
-                                : FormatPathForDisplay(item.Detail, workingDirectory);
+                                : FormatPathForDisplay(item.Detail, workingDirectory))
+                            .Order(StringComparer.Ordinal);
+                        foreach (string path in paths)
+                        {
                             WriteIndented(console, 14, Markup.Escape(path));
                         }
                     }
