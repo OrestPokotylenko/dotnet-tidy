@@ -184,22 +184,15 @@ internal static class DependencyUsageAggregator
                 "Assembly ownership or usage evidence is incomplete or ambiguous.");
         }
 
-        string[] unaccountedPackageAssets = dependency.Type ==
-            DependencyType.Package
-            ? GetUnaccountedPackageAssets(
-                dependency,
-                packageFolders,
-                associatedMappings)
-            : [];
-
-        if (unaccountedPackageAssets.Length > 0)
+        if (dependency.Type == DependencyType.Package &&
+            GetCompileAssetProblem(dependency, packageFolders, associatedMappings) is string problem)
         {
             return CreateUsage(
                 dependency,
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2006",
-                $"Package '{dependency.Id}' version '{dependency.Version}' has expected compile assets that are missing or were not observed by Roslyn: {string.Join(", ", unaccountedPackageAssets.Select(asset => $"'{asset}'"))}. Verify the package installation and run 'dotnet restore'.");
+                $"Package '{dependency.Id}' version '{dependency.Version}'. {problem}");
         }
 
         if (dependency.Type == DependencyType.Project &&
@@ -231,14 +224,19 @@ internal static class DependencyUsageAggregator
             "All relevant compile-time assemblies are accounted for and none are used.");
     }
 
-    private static string[] GetUnaccountedPackageAssets(
+    private static string? GetCompileAssetProblem(
         DependencyNode dependency,
         IReadOnlyList<string> packageFolders,
         IReadOnlyList<AssemblyDependencyMapping> mappings)
     {
         if (dependency.PackagePath is null || packageFolders.Count == 0)
         {
-            return [.. dependency.Assets.Compile];
+            string missingInfo = dependency.PackagePath is null
+                ? "the package installation path"
+                : "the package folders";
+            return $"Cannot verify compile assets because restore metadata lacks {missingInfo}. " +
+                $"Expected assets: {FormatAssets(dependency.Assets.Compile)}. " +
+                "Run 'dotnet restore' and verify the package paths in project.assets.json.";
         }
 
         var mappedPaths = mappings
@@ -248,10 +246,12 @@ internal static class DependencyUsageAggregator
             .Select(candidate => candidate.AssetPath!)
             .ToHashSet(PathUtilities.Comparer);
 
-        List<string> unaccountedAssets = [];
+        List<string> missing = [];
+        List<string> unobserved = [];
 
         foreach (string asset in dependency.Assets.Compile)
         {
+            bool installed = false;
             bool accountedFor = false;
 
             foreach (string packageFolder in packageFolders)
@@ -260,7 +260,13 @@ internal static class DependencyUsageAggregator
                     Path.Combine(dependency.PackagePath, asset),
                     packageFolder);
 
-                if (File.Exists(assetPath) && mappedPaths.Contains(assetPath))
+                if (!File.Exists(assetPath))
+                {
+                    continue;
+                }
+
+                installed = true;
+                if (mappedPaths.Contains(assetPath))
                 {
                     accountedFor = true;
                     break;
@@ -269,11 +275,32 @@ internal static class DependencyUsageAggregator
 
             if (!accountedFor)
             {
-                unaccountedAssets.Add(asset);
+                (installed ? unobserved : missing).Add(asset);
             }
         }
 
-        return [.. unaccountedAssets];
+        if (missing.Count == 0 && unobserved.Count == 0)
+        {
+            return null;
+        }
+
+        List<string> problems = [];
+        if (missing.Count > 0)
+        {
+            problems.Add($"Compile assets not found in any configured package folder: {FormatAssets(missing)}. " +
+                "Verify the package installation and run 'dotnet restore' with a fresh package folder.");
+        }
+
+        if (unobserved.Count > 0)
+        {
+            problems.Add($"Installed compile assets without a matching Roslyn reference: {FormatAssets(unobserved)}. " +
+                "Check MSBuild reference resolution and conflict diagnostics for this target framework.");
+        }
+
+        return string.Join(" ", problems);
+
+        static string FormatAssets(IEnumerable<string> assets) =>
+            string.Join(", ", assets.Order(StringComparer.Ordinal).Select(asset => $"'{asset}'"));
     }
 
     private static void AddDeclarationOnlyProjectReferences(

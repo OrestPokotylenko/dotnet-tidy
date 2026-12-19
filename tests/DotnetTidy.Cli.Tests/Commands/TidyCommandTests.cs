@@ -355,6 +355,42 @@ public sealed class TidyCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task InvokeAsync_WithDiagnosticEvidence_OnlyVerboseShowsEscapedDetails()
+    {
+        DependencyAnalysisResult analysis = CreateResult(AnalysisCompletion.Complete, DependencyClassification.Unknown);
+        ProjectAnalysisResult project = Assert.Single(analysis.Projects);
+        DependencyDeclarationClassification declaration = Assert.Single(project.Classification!.Declarations);
+        DependencyClassificationReason reason = new(
+            DependencyClassificationReasonCode.IncompleteAnalysis,
+            DependencyClassificationReasonKind.Blocking,
+            "Incomplete evidence.",
+            [new("Diagnostic", "DTU2006", "Missing [Z].dll")]);
+        DependencyClassificationReason otherContext = reason with
+        {
+            Evidence = [new("Diagnostic", "DTU2006", "Missing [A].dll")]
+        };
+        project = project with
+        {
+            Classification = project.Classification with
+            {
+                Declarations = [declaration with { Reasons = [reason, otherContext, reason] }]
+            }
+        };
+        analysis = analysis with { Projects = [project] };
+
+        CommandResult concise = await InvokeAsync(analysis);
+        CommandResult verbose = await InvokeAsync(analysis, "--verbose");
+
+        Assert.DoesNotContain("Missing [", concise.Output);
+        Assert.Contains("Diagnostic evidence (2)", verbose.Output);
+        Assert.Contains("DTU2006", verbose.Output);
+        Assert.Contains("Missing [A].dll", verbose.Output);
+        Assert.Contains("Missing [Z].dll", verbose.Output);
+        Assert.True(verbose.Output.IndexOf("Missing [A].dll", StringComparison.Ordinal) <
+                    verbose.Output.IndexOf("Missing [Z].dll", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task InvokeAsync_VerboseDetails_GroupsEvidenceAndContextsDeterministically()
     {
         DependencyAnalysisResult analysis = CreateResult(

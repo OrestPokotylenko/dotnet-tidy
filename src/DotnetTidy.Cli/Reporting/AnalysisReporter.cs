@@ -417,20 +417,22 @@ internal static class AnalysisReporter
         IReadOnlyList<DependencyClassificationReason> reasons,
         string workingDirectory)
     {
-        DependencyClassificationReason[] distinctReasons = [.. reasons
-            .DistinctBy(reason => (reason.Code, reason.Message))
-            .OrderBy(reason => reason.Code)
-            .ThenBy(reason => reason.Message, StringComparer.Ordinal)];
-        if (distinctReasons.Length == 0)
+        if (reasons.Count == 0)
         {
             return;
         }
 
         console.MarkupLine("      [grey]Reasons[/]");
-        foreach (DependencyClassificationReason reason in distinctReasons)
+        foreach (var group in reasons
+                     .GroupBy(reason => (reason.Code, reason.Kind, reason.Message))
+                     .OrderBy(group => group.Key.Code)
+                     .ThenBy(group => group.Key.Message, StringComparer.Ordinal)
+                     .ThenBy(group => group.Key.Kind))
         {
+            var reason = group.Key;
             console.MarkupLine($"        [grey]{reason.Code} ({reason.Kind}):[/] {Markup.Escape(reason.Message)}");
-            foreach (IGrouping<string, DependencyClassificationEvidence> evidenceGroup in reason.Evidence
+            foreach (IGrouping<string, DependencyClassificationEvidence> evidenceGroup in group
+                         .SelectMany(item => item.Evidence)
                          .GroupBy(evidence => evidence.Kind, StringComparer.Ordinal)
                          .OrderBy(group => group.Key, StringComparer.Ordinal))
             {
@@ -442,6 +444,10 @@ internal static class AnalysisReporter
                 foreach (DependencyClassificationEvidence item in evidence)
                 {
                     console.MarkupLine($"            {Markup.Escape(FormatPathForDisplay(item.Value, workingDirectory))}");
+                    if (item.Kind == "Diagnostic" && !string.IsNullOrWhiteSpace(item.Detail))
+                    {
+                        console.MarkupLine($"              {Markup.Escape(item.Detail)}");
+                    }
                 }
             }
         }
