@@ -270,6 +270,34 @@ public sealed class DependencySafetyClassificationTests
             "namespace AlternativePathConsumer; internal sealed class Value { private readonly ClassificationSharedChild.Marker _marker = new(); }");
         await RestoreAsync(workspace, consumer);
 
+        string asset = Path.Combine(workspace.PackageCachePath, "dotnettidy.classification.firstparent",
+            PackageVersion, "lib", "net10.0", "ClassificationFirstParent.dll");
+        string backup = Path.Combine(workspace.RootPath, "ClassificationFirstParent.dll");
+        File.Move(asset, backup);
+        DependencyAnalysisResult missing = await DependencyAnalysisCoordinator.AnalyzeAsync(
+            new DependencyAnalysisRequest(workspace.RootPath, ProjectPath: consumer.ProjectPath),
+            progress: null, TestContext.Current.CancellationToken);
+
+        ProjectAnalysisResult project = Assert.Single(missing.Projects);
+        Assert.Equal(AnalysisCompletion.Complete, project.Completion);
+        Assert.NotNull(project.Classification);
+        DependencyDeclarationClassification affected = Assert.Single(project.Classification.Declarations,
+            declaration => declaration.Id == "DotnetTidy.Classification.FirstParent");
+        Assert.Equal(DependencyClassification.Unknown, affected.Classification);
+        Assert.Contains(affected.Reasons, reason =>
+            reason.Code == DependencyClassificationReasonCode.UsedTransitiveDependencyHasAlternativePaths &&
+            reason.Evidence.Any(item => item.Value == ChildId));
+        DependencyClassificationReason incomplete = Assert.Single(affected.Reasons,
+            reason => reason.Code == DependencyClassificationReasonCode.IncompleteAnalysis);
+        DependencyClassificationEvidence diagnostic = Assert.Single(incomplete.Evidence);
+        Assert.Equal("DTU2006", diagnostic.Value);
+        Assert.Contains("ClassificationFirstParent.dll", diagnostic.Detail);
+        Assert.Contains("dotnet restore", diagnostic.Detail);
+        DependencyDeclarationClassification unaffected = Assert.Single(project.Classification.Declarations,
+            declaration => declaration.Id == "DotnetTidy.Classification.SecondParent");
+        Assert.Equal(DependencyClassification.PossiblyUnused, unaffected.Classification);
+
+        File.Move(backup, asset);
         ProjectDependencyClassificationAnalysis result = await AnalyzeAsync(
             consumer,
             TestContext.Current.CancellationToken);
