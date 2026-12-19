@@ -23,11 +23,10 @@ internal static class DotnetCommand
 {
     private static readonly TimeSpan _defaultTimeout = TimeSpan.FromMinutes(2);
 
-    public static async Task<DotnetCommandResult> RunAsync(
+    internal static ProcessStartInfo CreateStartInfo(
         string workingDirectory,
         IEnumerable<string> arguments,
-        IReadOnlyDictionary<string, string> environment,
-        CancellationToken ct = default)
+        IReadOnlyDictionary<string, string> environment)
     {
         ProcessStartInfo startInfo = new("dotnet")
         {
@@ -48,11 +47,30 @@ internal static class DotnetCommand
             startInfo.Environment[name] = value;
         }
 
-        using Process process = new() { StartInfo = startInfo };
+        // A fresh CLI home otherwise registers its temporary tools directory in the Windows user PATH.
+        startInfo.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false";
+        return startInfo;
+    }
+
+    public static Task<DotnetCommandResult> RunAsync(
+        string workingDirectory,
+        IEnumerable<string> arguments,
+        IReadOnlyDictionary<string, string> environment,
+        CancellationToken ct = default) =>
+        RunAsync(workingDirectory, arguments, environment, _defaultTimeout, ct);
+
+    internal static async Task<DotnetCommandResult> RunAsync(
+        string workingDirectory,
+        IEnumerable<string> arguments,
+        IReadOnlyDictionary<string, string> environment,
+        TimeSpan duration,
+        CancellationToken ct)
+    {
+        using Process process = new() { StartInfo = CreateStartInfo(workingDirectory, arguments, environment) };
         using CancellationTokenSource timeout =
             CancellationTokenSource.CreateLinkedTokenSource(ct);
 
-        timeout.CancelAfter(_defaultTimeout);
+        timeout.CancelAfter(duration);
 
         if (!process.Start())
         {
@@ -72,7 +90,7 @@ internal static class DotnetCommand
         {
             TryKillProcessTree(process);
             throw new TimeoutException(
-                $"dotnet did not finish within {_defaultTimeout}.");
+                $"dotnet did not finish within {duration}.");
         }
         catch
         {
