@@ -499,20 +499,7 @@ public sealed class DependencySafetyClassificationTests
               <ItemGroup><ProjectReference Include="../Consumer/Consumer.csproj" /></ItemGroup>
             </Project>
             """), new Dictionary<string, string> { ["Wrapper.cs"] = "public class Wrapper : Consumer {}" });
-        // Resolve both projects from the child process's working directory. On
-        // macOS the temporary directory can have a symlinked parent.
-        const string Solution = "Tooling.slnx";
-        File.WriteAllText(Path.Combine(workspace.RootPath, Solution), """
-            <Solution>
-              <Project Path="Consumer/Consumer.csproj" />
-              <Project Path="Wrapper/Wrapper.csproj" />
-            </Solution>
-            """);
-        var restore = await DotnetCommand.RunAsync(workspace.RootPath,
-            ["restore", Solution, "--configfile", workspace.NuGetConfigPath,
-                "--packages", workspace.PackageCachePath, "--no-cache", "--force-evaluate"],
-            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
-        restore.EnsureSuccess();
+        await RestoreToolingAsync(workspace, consumer, wrapper);
         AssertWrapperReference(wrapper, consumer);
         string baseline = Directory.CreateDirectory(Path.Combine(workspace.RootPath, "baseline")).FullName;
         string inspected = Directory.CreateDirectory(Path.Combine(workspace.RootPath, "inspected")).FullName;
@@ -588,11 +575,29 @@ public sealed class DependencySafetyClassificationTests
                 """)
         });
         TemporaryProject consumer = CreateConsumer(workspace, "Consumer", ["Fault"], "");
-        await RestoreAsync(workspace, consumer);
+        await RestoreToolingAsync(workspace, consumer);
         var result = await AnalyzeToolingAsync(workspace, consumer);
-        Assert.Equal(3, result.ExitCode);
-        Assert.Contains("Analyzer discovery failed", result.StandardOutput + result.StandardError);
+        string output = result.StandardOutput + Environment.NewLine + result.StandardError;
+        Assert.True(result.ExitCode == 3 && output.Contains("Analyzer discovery failed", StringComparison.Ordinal),
+            $"Expected analyzer discovery failure with exit code 3. Actual exit code {result.ExitCode}.{Environment.NewLine}{output}");
         Assert.Contains("Unknown Fault", result.StandardOutput);
+    }
+
+    private static async Task RestoreToolingAsync(
+        TemporaryDotnetWorkspace workspace, params TemporaryProject[] projects)
+    {
+        // Resolve restore and CLI inputs from the same working directory even
+        // when the macOS temporary directory has a symlinked parent.
+        const string Solution = "Tooling.slnx";
+        new XDocument(new XElement("Solution", projects.Select(project =>
+            new XElement("Project", new XAttribute("Path",
+                Path.GetRelativePath(workspace.RootPath, project.ProjectPath))))))
+            .Save(Path.Combine(workspace.RootPath, Solution));
+        var restore = await DotnetCommand.RunAsync(workspace.RootPath,
+            ["restore", Solution, "--configfile", workspace.NuGetConfigPath,
+                "--packages", workspace.PackageCachePath, "--no-cache", "--force-evaluate"],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+        restore.EnsureSuccess();
     }
 
     // Roslyn can keep generator DLLs mapped until process exit on Windows.
