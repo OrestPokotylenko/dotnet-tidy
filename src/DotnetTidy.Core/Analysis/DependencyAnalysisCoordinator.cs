@@ -266,13 +266,15 @@ internal static class DependencyAnalysisCoordinator
 
         AnalysisDiagnostic[] diagnostics = OrderDiagnostics([
             .. coordinatorDiagnostics,
+            .. classification.Diagnostics,
             .. assemblyUsage.Frameworks.SelectMany(framework =>
                 framework.Diagnostics),
             .. references.SelectMany(reference => reference.Diagnostics),
             .. usage.Frameworks.SelectMany(framework => framework.Diagnostics)
         ]);
 
-        bool complete = assemblyUsage.Frameworks.Count ==
+        bool complete = classification.Diagnostics.Count == 0 &&
+                        assemblyUsage.Frameworks.Count ==
                             project.TargetFrameworks.Count &&
                         references.Count == project.TargetFrameworks.Count &&
                         usage.Frameworks.Count == project.TargetFrameworks.Count &&

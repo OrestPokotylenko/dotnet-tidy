@@ -191,6 +191,12 @@ internal static class AnalysisReporter
                     WriteIndented(console, 8, $"[grey]{Markup.Escape(reason.Message)}[/]");
                 }
 
+                if (declaration.Reasons.Any(item =>
+                        item.Code == DependencyClassificationReasonCode.AnalyzerReferenceRegistered))
+                {
+                    WriteIndented(console, 8, "[grey]Analyzer references are registered. Diagnostic analyzer participation was not independently verified.[/]");
+                }
+
                 if (declaration.Reasons.Any(item => item.Code is
                     DependencyClassificationReasonCode.RuntimeAssetsPresent or
                     DependencyClassificationReasonCode.NativeAssetsPresent or
@@ -483,7 +489,7 @@ internal static class AnalysisReporter
                 WriteIndented(console, 10, $"[grey]{Markup.Escape(evidenceGroup.Key)} evidence ({evidence.Length}):[/]");
                 if (evidenceGroup.Key == "Asset" && reason.Code is
                     DependencyClassificationReasonCode.AnalyzerOrSourceGeneratorAssetsPresent or
-                    DependencyClassificationReasonCode.AnalyzerParticipationObserved or
+                    DependencyClassificationReasonCode.AnalyzerReferenceRegistered or
                     DependencyClassificationReasonCode.ResourceAssetsPresent)
                 {
                     WriteAssetsWithLocalizedResources(console, evidence, workingDirectory);

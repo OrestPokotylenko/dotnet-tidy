@@ -63,7 +63,10 @@ internal static class ProjectEvaluator
             }
         }
 
-        return new EvaluatedProject(fullPath, evaluatedFrameworks);
+        EvaluatedOuterBuild? outerBuild = IsTrue(outerProject.GetPropertyValue("IsCrossTargetingBuild"))
+            ? new(GetPackageReferences(outerProject), GetImports(outerProject))
+            : null;
+        return new EvaluatedProject(fullPath, evaluatedFrameworks, outerBuild);
     }
 
     private static string[] GetTargetFrameworks(Project project)
@@ -110,11 +113,16 @@ internal static class ProjectEvaluator
             ProjectReferences: GetProjectReferences(project),
             AssemblyReferences: GetAssemblyReferences(project),
             CentralPackageVersions: GetCentralPackageVersions(project),
-            ImportedFiles: [.. project.Imports
-                .Select(import => import.ImportedProject.FullPath)
-                .Where(path => !string.IsNullOrWhiteSpace(path))
-                .Distinct(PathUtilities.Comparer)
-                .OrderBy(path => path, StringComparer.Ordinal)]);
+            ImportedFiles: GetImports(project));
+    }
+
+    private static string[] GetImports(Project project)
+    {
+        return [.. project.Imports
+            .Select(import => import.ImportedProject.FullPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Distinct(PathUtilities.Comparer)
+            .OrderBy(path => path, StringComparer.Ordinal)];
     }
 
     private static string[] GetRuntimeIdentifiers(Project project)

@@ -219,6 +219,53 @@ public sealed class DependencyUsageAggregatorTests : IDisposable
     }
 
     [Fact]
+    public void ToolingAssetMatcher_DeduplicatesLogicalOwnersUsingPlatformPaths()
+    {
+        const string Asset = "build/Tool.props";
+        string installed = CreatePackageFile("tool", Asset);
+        var node = CreatePackageWithAssets("Tool", "tool/1.0.0", [], build: [Asset]);
+        var graph = CreateGraph([node]);
+        var same = CreateGraph([node with { Id = "TOOL" }]);
+        var differentCase = CreateGraph([node with { PackagePath = "TOOL/1.0.0" }]);
+        var conflict = CreateGraph([node with { Id = "Another" }]);
+        var differentVersion = CreateGraph([node with { Version = "2.0.0" }]);
+        var ct = TestContext.Current.CancellationToken;
+
+        var owners = ToolingAssetMatcher.Find([graph, same, differentCase], [installed], [], ct);
+        Assert.Single(Assert.Single(owners));
+        var paths = ToolingAssetMatcher.Find([graph, differentCase],
+            [installed, Path.Combine(_packageFolder, "TOOL", "1.0.0", Asset)], [], ct);
+        Assert.Equal(OperatingSystem.IsWindows() ? 1 : 2, paths.Count());
+        Assert.Equal(2, Assert.Single(ToolingAssetMatcher.Find([graph, conflict], [installed], [], ct)).Count());
+        Assert.Equal(2, Assert.Single(ToolingAssetMatcher.Find([graph, differentVersion], [installed], [], ct)).Count());
+    }
+
+    [Fact]
+    public void Aggregate_ConflictingToolingOwnersBlockParticipation()
+    {
+        const string Asset = "build/Shared.props";
+        string path = CreatePackageFile("shared", Asset);
+        var graph = CreateGraph([
+            CreatePackageWithAssets("Alpha", "shared/1.0.0", [], build: [Asset]),
+            CreatePackageWithAssets("Beta", "shared/1.0.0", [], build: [Asset])
+        ]);
+        var evaluation = CreateEvaluation() with { ImportedFiles = [path] };
+        var usage = CreateUsage([]);
+        var ct = TestContext.Current.CancellationToken;
+        var mappings = AssemblyDependencyMapper.Map(evaluation, graph, usage, CreateReferences(), ct);
+
+        var result = DependencyUsageAggregator.Aggregate(evaluation, graph, usage, mappings, ct);
+
+        Assert.Equal(AnalysisStatus.Incomplete, result.Status);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Id == "DTU2015");
+        Assert.All(result.Dependencies, item =>
+        {
+            Assert.Equal(DependencyUsageStatus.Unknown, item.Status);
+            Assert.False(item.HasReliableParticipation);
+        });
+    }
+
+    [Fact]
     public void Aggregate_WithBuildAssetPresenceOnly_DoesNotPromoteUsage()
     {
         DependencyGraph graph = CreateGraph(

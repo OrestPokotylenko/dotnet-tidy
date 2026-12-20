@@ -10,10 +10,17 @@ internal static class DependencyDeclarationFactory
     public static DependencyDeclaration[] Create(
         EvaluatedTargetFramework evaluation)
     {
+        return Create(evaluation.PackageReferences, evaluation.ProjectReferences);
+    }
+
+    public static DependencyDeclaration[] Create(
+        IReadOnlyList<PackageReference> packages,
+        IReadOnlyList<ProjectReference> projects)
+    {
         List<DependencyDeclaration> declarations = [];
         var occurrences = new Dictionary<string, int>(StringComparer.Ordinal);
 
-        foreach (PackageReference reference in evaluation.PackageReferences)
+        foreach (PackageReference reference in packages)
         {
             DependencyDeclarationIdentity identity = CreateIdentity(
                 DependencyType.Package,
@@ -31,7 +38,7 @@ internal static class DependencyDeclarationFactory
                 identity));
         }
 
-        foreach (ProjectReference reference in evaluation.ProjectReferences)
+        foreach (ProjectReference reference in projects)
         {
             DependencyDeclarationIdentity identity = CreateIdentity(
                 DependencyType.Project,

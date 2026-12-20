@@ -15,6 +15,39 @@ internal static class DependencyUsageAggregator
         CancellationToken ct = default)
     {
         List<DependencyUsage> dependencies = [];
+        var observations = ToolingAssetMatcher.Find(
+            [graph], evaluation.ImportedFiles ?? [], assemblyUsage.AnalyzerReferences ?? [], ct);
+        List<AnalysisDiagnostic> conflicts = [];
+        List<(string Id, DependencyParticipationEvidence Evidence)> evidence = [];
+        foreach (var owners in observations)
+        {
+            if (owners.Count() != 1 || !owners.Single().HasLocation)
+            {
+                conflicts.Add(new AnalysisDiagnostic("DependencyUsage", "DTU2015",
+                    AnalysisDiagnosticSeverity.Warning, $"Ambiguous or missing tooling asset ownership: '{owners.Key}'."));
+                continue;
+            }
+
+            var match = owners.Single();
+            if (!match.IsAnalyzer)
+            {
+                evidence.Add((match.Id, new(DependencyParticipationKind.MsBuildImport, match.Asset,
+                    "The package asset was imported during MSBuild evaluation.")));
+                continue;
+            }
+
+            evidence.Add((match.Id, new(DependencyParticipationKind.AnalyzerReference, match.Asset,
+                "The file was registered as a Roslyn analyzer reference.")));
+            if (assemblyUsage.SourceGeneratorPaths?.Contains(match.Path) == true)
+            {
+                evidence.Add((match.Id, new(DependencyParticipationKind.SourceGenerator, match.Asset,
+                    "Roslyn discovered a source generator for the project language.")));
+            }
+        }
+
+        var participation = evidence.ToLookup(item => item.Id, item => item.Evidence, StringComparer.OrdinalIgnoreCase);
+        AnalysisStatus status = conflicts.Count == 0 ? assemblyUsage.Status :
+            CombineStatus(assemblyUsage.Status, AnalysisStatus.Incomplete);
 
         foreach (DependencyNode dependency in graph.Nodes.Values
                      .OrderBy(node => node.Id, StringComparer.OrdinalIgnoreCase))
@@ -23,10 +56,10 @@ internal static class DependencyUsageAggregator
             dependencies.Add(AggregateDependency(
                 dependency,
                 graph.PackageFolders,
-                assemblyUsage.Status,
+                status,
                 mappings.Assemblies,
-                evaluation.ImportedFiles ?? [],
-                assemblyUsage.AnalyzerReferences ?? [],
+                [.. participation[dependency.Id].Distinct().OrderBy(item => item.Kind)
+                    .ThenBy(item => item.AssetPath, StringComparer.Ordinal)],
                 assemblyUsage.RuntimeUsage ?? [],
                 graph.Nodes.Values));
         }
@@ -41,13 +74,14 @@ internal static class DependencyUsageAggregator
             evaluation.Configuration,
             evaluation.Platform,
             evaluation.RuntimeIdentifier,
-            CombineStatus(assemblyUsage.Status, mappings.Status),
+            CombineStatus(status, mappings.Status),
             [.. dependencies
                 .OrderBy(dependency => dependency.Type)
                 .ThenBy(dependency => dependency.Id, StringComparer.Ordinal)],
             mappings.Assemblies,
             OrderDiagnostics([
                 .. assemblyUsage.Diagnostics,
+                .. conflicts,
                 .. mappings.Diagnostics
             ]));
     }
@@ -73,8 +107,7 @@ internal static class DependencyUsageAggregator
         IReadOnlyList<string> packageFolders,
         AnalysisStatus analysisStatus,
         IReadOnlyList<AssemblyDependencyMapping> mappings,
-        IReadOnlyList<string> importedFiles,
-        IReadOnlyList<string> analyzerReferences,
+        DependencyParticipationEvidence[] participationEvidence,
         IReadOnlyList<RuntimeUsageEvidence> runtimeUsage,
         IEnumerable<DependencyNode> allDependencies)
     {
@@ -94,20 +127,9 @@ internal static class DependencyUsageAggregator
                 associatedMappings,
                 "DTU2001",
                 "Roslyn analysis was not complete and authoritative.",
-                GetParticipationEvidence(
-                    dependency,
-                    packageFolders,
-                    importedFiles,
-                    analyzerReferences),
+                participationEvidence,
                 []);
         }
-
-        DependencyParticipationEvidence[] participationEvidence =
-            GetParticipationEvidence(
-                dependency,
-                packageFolders,
-                importedFiles,
-                analyzerReferences);
 
         RuntimeUsageEvidence[] runtimeEvidence = GetRuntimeUsageEvidence(
             dependency,
@@ -126,7 +148,7 @@ internal static class DependencyUsageAggregator
                 runtimeEvidence);
         }
 
-        if (participationEvidence.Length > 0)
+        if (participationEvidence.Any(item => item.IsPositive))
         {
             return CreateUsage(
                 dependency,
@@ -149,7 +171,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Used,
                 associatedMappings,
                 "DTU2002",
-                "At least one reliably associated assembly is used.");
+                "At least one reliably associated assembly is used.",
+                participationEvidence);
         }
 
         if (!dependency.Assets.HasLibraryInventory)
@@ -159,7 +182,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2003",
-                "The restored library inventory is incomplete.");
+                "The restored library inventory is incomplete.",
+                participationEvidence);
         }
 
         if (dependency.Assets.Compile.Count == 0)
@@ -169,7 +193,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.NotApplicable,
                 associatedMappings,
                 "DTU2004",
-                "The dependency provides no relevant compile-time assemblies.");
+                "The dependency provides no relevant compile-time assemblies.",
+                participationEvidence);
         }
 
         if (associatedMappings.Any(mapping =>
@@ -181,7 +206,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2005",
-                "Assembly ownership or usage evidence is incomplete or ambiguous.");
+                "Assembly ownership or usage evidence is incomplete or ambiguous.",
+                participationEvidence);
         }
 
         if (dependency.Type == DependencyType.Package &&
@@ -192,7 +218,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2006",
-                $"Package '{dependency.Id}' version '{dependency.Version}'. {problem}");
+                $"Package '{dependency.Id}' version '{dependency.Version}'. {problem}",
+                participationEvidence);
         }
 
         if (dependency.Type == DependencyType.Project &&
@@ -203,7 +230,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2007",
-                "The project dependency did not have a reliably associated compilation reference.");
+                "The project dependency did not have a reliably associated compilation reference.",
+                participationEvidence);
         }
 
         if (dependency.Type == DependencyType.Unknown)
@@ -213,7 +241,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2008",
-                "The dependency type is unsupported for compile-time usage aggregation.");
+                "The dependency type is unsupported for compile-time usage aggregation.",
+                participationEvidence);
         }
 
         return CreateUsage(
@@ -221,7 +250,8 @@ internal static class DependencyUsageAggregator
             DependencyUsageStatus.NotUsed,
             associatedMappings,
             "DTU2009",
-            "All relevant compile-time assemblies are accounted for and none are used.");
+            "All relevant compile-time assemblies are accounted for and none are used.",
+            participationEvidence);
     }
 
     private static string? GetCompileAssetProblem(
@@ -420,80 +450,6 @@ internal static class DependencyUsageAggregator
 
         return assets.Select(Path.GetFileNameWithoutExtension)
             .Where(name => !string.IsNullOrWhiteSpace(name))!;
-    }
-
-    private static DependencyParticipationEvidence[] GetParticipationEvidence(
-        DependencyNode dependency,
-        IReadOnlyList<string> packageFolders,
-        IReadOnlyList<string> importedFiles,
-        IReadOnlyList<string> analyzerReferences)
-    {
-        if (dependency.Type != DependencyType.Package ||
-            dependency.PackagePath is null ||
-            packageFolders.Count == 0)
-        {
-            return [];
-        }
-
-        Dictionary<string, (DependencyParticipationKind Kind, string Asset)> paths =
-            new(PathUtilities.Comparer);
-
-        foreach (string packageFolder in packageFolders)
-        {
-            foreach (string asset in dependency.Assets.Build
-                         .Concat(dependency.Assets.BuildTransitive)
-                         .Concat(dependency.Assets.BuildMultiTargeting))
-            {
-                paths[PathUtilities.Normalize(
-                    Path.Combine(dependency.PackagePath, asset),
-                    packageFolder)] = (
-                    DependencyParticipationKind.MsBuildImport,
-                    asset);
-            }
-
-            foreach (string asset in dependency.Assets.Analyzers)
-            {
-                paths[PathUtilities.Normalize(
-                    Path.Combine(dependency.PackagePath, asset),
-                    packageFolder)] = (
-                    DependencyParticipationKind.AnalyzerReference,
-                    asset);
-            }
-        }
-
-        List<DependencyParticipationEvidence> evidence = [];
-
-        foreach (string importedFile in importedFiles)
-        {
-            string normalized = PathUtilities.Normalize(importedFile);
-            if (paths.TryGetValue(normalized, out var asset) &&
-                asset.Kind == DependencyParticipationKind.MsBuildImport)
-            {
-                evidence.Add(new DependencyParticipationEvidence(
-                    asset.Kind,
-                    asset.Asset,
-                    "The package asset was imported during MSBuild evaluation."));
-            }
-        }
-
-        foreach (string analyzerReference in analyzerReferences)
-        {
-            string normalized = PathUtilities.Normalize(analyzerReference);
-            if (paths.TryGetValue(normalized, out var asset) &&
-                asset.Kind == DependencyParticipationKind.AnalyzerReference)
-            {
-                evidence.Add(new DependencyParticipationEvidence(
-                    asset.Kind,
-                    asset.Asset,
-                    "The package analyzer or source generator was loaded by Roslyn."));
-            }
-        }
-
-        return [.. evidence
-            .Distinct()
-            .OrderBy(item => item.Kind)
-            .ThenBy(item => item.AssetPath, StringComparer.Ordinal)
-            .ThenBy(item => item.Detail, StringComparer.Ordinal)];
     }
 
     private static AnalysisDiagnostic[] OrderDiagnostics(

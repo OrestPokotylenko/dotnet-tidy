@@ -455,6 +455,31 @@ public sealed class TidyCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task VerboseRendering_SeparatesToolingEvidenceDeterministically()
+    {
+        DependencyClassificationReason[] reasons =
+        [
+            new(DependencyClassificationReasonCode.OuterBuildImportObserved,
+                DependencyClassificationReasonKind.Supporting, "Imported in the outer build.",
+                [new("Asset", "buildMultiTargeting/Outer.props")]),
+            new(DependencyClassificationReasonCode.AnalyzerReferenceRegistered,
+                DependencyClassificationReasonKind.Informational, "Registered reference.",
+                [new("Asset", "analyzers/Support.dll")]),
+            new(DependencyClassificationReasonCode.SourceGeneratorDiscovered,
+                DependencyClassificationReasonKind.Supporting, "Discovered generator.",
+                [new("Asset", "analyzers/Producer.dll")])
+        ];
+        var first = WithDeclaration(item => item with { Reasons = reasons });
+        var second = WithDeclaration(item => item with { Reasons = [.. reasons.Reverse()] });
+        string output = (await InvokeAsync(first, "--verbose")).Output;
+        Assert.Equal(output, (await InvokeAsync(second, "--verbose")).Output);
+        Assert.Contains("AnalyzerReferenceRegistered (Informational)", output);
+        Assert.Contains("SourceGeneratorDiscovered (Supporting)", output);
+        Assert.Contains("OuterBuildImportObserved (Supporting)", output);
+        Assert.Equal(2, output.Split("buildMultiTargeting/Outer.props").Length);
+    }
+
+    [Fact]
     public async Task VerboseRendering_GroupsLocalizedAnalyzerAssetsWithinEachReason()
     {
         const string Base = "analyzers/dotnet/cs/";
