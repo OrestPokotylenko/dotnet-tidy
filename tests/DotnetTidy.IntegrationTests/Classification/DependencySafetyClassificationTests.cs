@@ -499,7 +499,21 @@ public sealed class DependencySafetyClassificationTests
               <ItemGroup><ProjectReference Include="../Consumer/Consumer.csproj" /></ItemGroup>
             </Project>
             """), new Dictionary<string, string> { ["Wrapper.cs"] = "public class Wrapper : Consumer {}" });
-        await RestoreAsync(workspace, wrapper);
+        // Resolve both projects from the child process's working directory. On
+        // macOS the temporary directory can have a symlinked parent.
+        const string Solution = "Tooling.slnx";
+        File.WriteAllText(Path.Combine(workspace.RootPath, Solution), """
+            <Solution>
+              <Project Path="Consumer/Consumer.csproj" />
+              <Project Path="Wrapper/Wrapper.csproj" />
+            </Solution>
+            """);
+        var restore = await DotnetCommand.RunAsync(workspace.RootPath,
+            ["restore", Solution, "--configfile", workspace.NuGetConfigPath,
+                "--packages", workspace.PackageCachePath, "--no-cache", "--force-evaluate"],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+        restore.EnsureSuccess();
+        AssertWrapperReference(wrapper, consumer);
         string baseline = Directory.CreateDirectory(Path.Combine(workspace.RootPath, "baseline")).FullName;
         string inspected = Directory.CreateDirectory(Path.Combine(workspace.RootPath, "inspected")).FullName;
         (await AnalyzeToolingAsync(workspace, wrapper, baseline)).EnsureSuccess();
@@ -538,6 +552,25 @@ public sealed class DependencySafetyClassificationTests
             .Order(StringComparer.Ordinal)];
     }
 
+    private static void AssertWrapperReference(TemporaryProject wrapper, TemporaryProject consumer)
+    {
+        var metadata = Assert.IsType<ProjectRestoreMetadata>(
+            AssetsFileReader.Read(wrapper.AssetsFilePath).PackageSpec?.RestoreMetadata);
+        string[] restored = [.. Assert.Single(metadata.TargetFrameworks).ProjectReferences
+            .Select(item => Path.GetFullPath(item.ProjectPath))];
+        var project = ProjectEvaluator.Evaluate(metadata.ProjectPath);
+        string[] evaluated = [.. Assert.Single(project.TargetFrameworks).ProjectReferences
+            .Where(item => item.ReferenceOutputAssembly)
+            .Select(item => Path.GetFullPath(item.Path))];
+        string expected = Path.GetRelativePath(wrapper.DirectoryPath, consumer.ProjectPath);
+        Assert.True(restored.Length == 1 && evaluated.Length == 1 &&
+            PathUtilities.Comparer.Equals(restored[0], evaluated[0]) &&
+            PathUtilities.Comparer.Equals(expected,
+                Path.GetRelativePath(Path.GetDirectoryName(metadata.ProjectPath)!, restored[0])),
+            $"Expected {expected} from {metadata.ProjectPath}. Restored ({restored.Length}): " +
+            $"[{string.Join(", ", restored)}], evaluated ({evaluated.Length}): [{string.Join(", ", evaluated)}].");
+    }
+
     [Fact]
     public async Task ToolingDiscovery_BrokenGeneratorPreservesFailure()
     {
@@ -572,7 +605,8 @@ public sealed class DependencySafetyClassificationTests
             ["TIDY_TEST_OBSERVATIONS"] = observationDirectory ?? string.Empty
         };
         return DotnetCommand.RunAsync(workspace.RootPath,
-            [typeof(TidyCommand).Assembly.Location, "--project", consumer.ProjectPath, option],
+            [typeof(TidyCommand).Assembly.Location, "--project",
+                Path.GetRelativePath(workspace.RootPath, consumer.ProjectPath), option],
             environment, TestContext.Current.CancellationToken);
     }
 
