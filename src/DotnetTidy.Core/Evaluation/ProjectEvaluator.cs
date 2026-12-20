@@ -99,6 +99,7 @@ internal static class ProjectEvaluator
                 project,
                 "RuntimeIdentifier"),
             AssetsFilePath: project.GetPropertyValue("ProjectAssetsFile"),
+            TargetPath: GetOptionalProperty(project, "TargetPath"),
             ManagePackageVersionsCentrally: IsTrue(
                 project.GetPropertyValue("ManagePackageVersionsCentrally")),
             CentralPackageTransitivePinningEnabled: IsTrue(

@@ -121,6 +121,174 @@ public sealed class AssemblyUsageAnalyzerTests
         Assert.Null(unused.Path);
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task AnalyzeAsync_WithCompatibleLibrary_SelectsRequestedContextBeforeAndAfterBuild(
+        bool multiTarget, bool generateConfig)
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        TemporaryProject library = CreateClassLibrary(
+            workspace, "Lower", "namespace Lower; public sealed class Marker { }", "net9.0");
+        XDocument document = CreateProject("net10.0", projectReferences: [library]);
+        XElement properties = document.Root!.Element("PropertyGroup")!;
+        properties.Add(new XElement("GenerateMSBuildEditorConfigFile", generateConfig));
+        if (multiTarget)
+        {
+            properties.Element("TargetFramework")!.ReplaceWith(
+                new XElement("TargetFrameworks", "net9.0;net10.0"));
+        }
+
+        TemporaryProject consumer = TemporaryProject.Create(
+            workspace.RootPath, "Consumer", document,
+            new Dictionary<string, string>
+            {
+                ["Consumer.cs"] = """
+                    public class Consumer
+                    {
+                    #if NET10_0
+                        public Lower.Marker Create() => new();
+                    #endif
+                    }
+                    """
+            });
+
+        await RestoreAsync(workspace, consumer);
+        Assert.False(Directory.Exists(Path.Combine(library.DirectoryPath, "bin")));
+        await VerifyAsync();
+        DotnetCommandResult build = await DotnetCommand.RunAsync(
+            workspace.RootPath, ["build", consumer.ProjectPath, "-c", "Debug", "--no-restore"],
+            workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+        build.EnsureSuccess();
+        await VerifyAsync();
+
+        async Task VerifyAsync()
+        {
+            ProjectUsageAnalysis result = await AssemblyUsageAnalyzer.AnalyzeAsync(
+                ProjectEvaluator.Evaluate(consumer.ProjectPath), TestContext.Current.CancellationToken);
+            Assert.Equal<string>(multiTarget ? ["net9.0", "net10.0"] : ["net10.0"],
+                result.Frameworks.Select(context => context.TargetFramework));
+            Assert.All(result.Frameworks, context =>
+            {
+                Assert.Equal(AnalysisStatus.Success, context.Status);
+                AssemblyUsage reference = Assert.Single(context.Assemblies, item => item.Name == "Lower");
+                Assert.Equal(library.ProjectPath, reference.ReferencedProjectPath);
+                Assert.Equal(context.TargetFramework == "net10.0", reference.IsUsed);
+            });
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnalyzeAsync_WithUnidentifiableContext_FailsConservatively(bool sharedOutput)
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        XDocument document = CreateProject("net10.0");
+        XElement properties = document.Root!.Element("PropertyGroup")!;
+        properties.Add(new XElement("GenerateMSBuildEditorConfigFile", false));
+        if (sharedOutput)
+        {
+            properties.Element("TargetFramework")!.ReplaceWith(
+                new XElement("TargetFrameworks", "net9.0;net10.0"));
+            properties.Add(new XElement("AppendTargetFrameworkToOutputPath", false));
+        }
+        else
+        {
+            document.Root.Add(new XElement("ItemGroup",
+                new XElement("GlobalAnalyzerConfigFiles", new XAttribute("Include", "override.globalconfig"))));
+        }
+
+        TemporaryProject consumer = TemporaryProject.Create(
+            workspace.RootPath, "Consumer", document,
+            new Dictionary<string, string>
+            {
+                ["Consumer.cs"] = "public class Consumer { }",
+                ["override.globalconfig"] = "is_global = true\nbuild_property.TargetFramework = net8.0"
+            });
+        await RestoreAsync(workspace, consumer);
+        ProjectUsageAnalysis result = await AssemblyUsageAnalyzer.AnalyzeAsync(
+            ProjectEvaluator.Evaluate(consumer.ProjectPath), TestContext.Current.CancellationToken);
+        Assert.NotEmpty(result.Frameworks);
+        Assert.All(result.Frameworks, context =>
+        {
+            Assert.Equal(AnalysisStatus.Failed, context.Status);
+            Assert.Empty(context.Assemblies);
+            Assert.Contains(context.Diagnostics, diagnostic =>
+                diagnostic.Source == "MSBuildWorkspace" &&
+                diagnostic.Message.Contains(sharedOutput ? "Multiple Roslyn projects" : "net8.0", StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public async Task AnalyzeAsync_WithMissingTargetPath_DoesNotGuessContext()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        TemporaryProject project = CreateClassLibrary(workspace, "Library", "public class Marker { }");
+        await RestoreAsync(workspace, project);
+        EvaluatedProject evaluated = ProjectEvaluator.Evaluate(project.ProjectPath);
+        EvaluatedTargetFramework context = Assert.Single(evaluated.TargetFrameworks);
+        ProjectUsageAnalysis result = await AssemblyUsageAnalyzer.AnalyzeAsync(
+            evaluated with
+            {
+                TargetFrameworks = [context with { TargetPath = null }]
+            },
+            TestContext.Current.CancellationToken);
+
+        FrameworkUsageAnalysis failed = Assert.Single(result.Frameworks);
+        Assert.Equal(AnalysisStatus.Failed, failed.Status);
+        Assert.Empty(failed.Assemblies);
+        Assert.Contains(failed.Diagnostics, diagnostic =>
+            diagnostic.Message.Contains("TargetPath", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("1.0.0")]
+    [InlineData("2.0.0")]
+    public async Task AnalyzeAsync_WithCrossFrameworkExtension_BindsContractInConsumer(string version)
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        const string Contract = "DotnetTidy.Test.Contracts";
+        const string Source = "namespace Contracts; public interface IService { }";
+        await CreatePackageAsync(workspace, Contract, "Contracts", Source, "net9.0");
+        if (version != PackageVersion)
+        {
+            await CreatePackageAsync(workspace, Contract, "Contracts", Source, "net9.0", version);
+        }
+
+        TemporaryProject extensions = TemporaryProject.Create(
+            workspace.RootPath, "Extensions", CreateProject("net9.0", [(Contract, PackageVersion)]),
+            new Dictionary<string, string>
+            {
+                ["Extensions.cs"] = "public static class Methods { public static void Run(this Contracts.IService service) { } }"
+            });
+        XDocument document = CreateProject("net10.0", [(Contract, version)], [extensions]);
+        document.Root!.Element("PropertyGroup")!.Element("TargetFramework")!.ReplaceWith(
+            new XElement("TargetFrameworks", "net9.0;net10.0"));
+        TemporaryProject consumer = TemporaryProject.Create(
+            workspace.RootPath, "Consumer", document,
+            new Dictionary<string, string>
+            {
+                ["Service.cs"] = "public class Service : Contracts.IService { public void Invoke() => this.Run(); }"
+            });
+
+        await RestoreAsync(workspace, consumer);
+        ProjectUsageAnalysis result = await AssemblyUsageAnalyzer.AnalyzeAsync(
+            ProjectEvaluator.Evaluate(consumer.ProjectPath), TestContext.Current.CancellationToken);
+        Assert.Equal(2, result.Frameworks.Count);
+        Assert.All(result.Frameworks, context =>
+        {
+            Assert.Equal(AnalysisStatus.Success, context.Status);
+            AssemblyUsage contract = Assert.Single(context.Assemblies, item => item.Name == "Contracts");
+            Assert.True(contract.IsUsed);
+            Assert.Equal(version + ".0", contract.Version);
+            AssemblyUsage extension = Assert.Single(context.Assemblies, item => item.Name == "Extensions");
+            Assert.Equal(extensions.ProjectPath, extension.ReferencedProjectPath);
+            Assert.True(extension.IsUsed);
+        });
+    }
+
     [Fact]
     public async Task AnalyzeAsync_WithConditionalMultiTargetReferences_AnalyzesFrameworksIndependently()
     {
@@ -496,20 +664,22 @@ public sealed class AssemblyUsageAnalyzerTests
         TemporaryDotnetWorkspace workspace,
         string packageId,
         string assemblyName,
-        string source)
+        string source,
+        string targetFramework = "net10.0",
+        string version = PackageVersion)
     {
-        XDocument project = CreateProject("net10.0");
+        XDocument project = CreateProject(targetFramework);
         XElement properties = project.Root!.Element("PropertyGroup")!;
         properties.Add(
             new XElement("PackageId", packageId),
-            new XElement("PackageVersion", PackageVersion),
+            new XElement("Version", version),
             new XElement("AssemblyName", assemblyName),
             new XElement("Authors", "DotnetTidy"),
             new XElement("Description", "Integration test package."));
 
         TemporaryProject package = TemporaryProject.Create(
             workspace.RootPath,
-            assemblyName,
+            version == PackageVersion ? assemblyName : assemblyName + version,
             project,
             new Dictionary<string, string> { ["Marker.cs"] = source });
 
