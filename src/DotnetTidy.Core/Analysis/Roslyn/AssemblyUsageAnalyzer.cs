@@ -1,7 +1,11 @@
+using System.Collections.Concurrent;
+using System.Globalization;
 using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Evaluation;
 using DotnetTidy.Core.Evaluation;
+using DotnetTidy.Core.IO;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace DotnetTidy.Core.Analysis.Roslyn;
 
@@ -36,6 +40,8 @@ internal static class AssemblyUsageAnalyzer
         EvaluatedTargetFramework framework,
         CancellationToken ct)
     {
+        IReadOnlyList<AnalysisDiagnostic> assetsDiagnostics =
+            AssetsDiagnosticReader.Read(projectPath, framework);
         using RoslynProjectLoadResult loadResult =
             await RoslynProjectLoader.LoadAsync(
                 projectPath,
@@ -50,15 +56,50 @@ internal static class AssemblyUsageAnalyzer
                 framework,
                 AnalysisStatus.Failed,
                 assemblies: [],
-                loadResult.GetDiagnostics());
+                [.. assetsDiagnostics, .. loadResult.GetDiagnostics()],
+                analyzerReferences: []);
         }
 
         Compilation? compilation;
+        AnalyzerFileReference[] references = [.. loadedProject.AnalyzerReferences
+            .OfType<AnalyzerFileReference>()];
+        ConcurrentQueue<AnalysisDiagnostic> failures = new();
+        HashSet<string> generators = new(PathUtilities.Comparer);
+
+        void OnLoadFailure(object? sender, AnalyzerLoadFailureEventArgs args)
+        {
+            // A registered support library need not expose any extensions.
+            if (args.ErrorCode != AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers)
+            {
+                failures.Enqueue(new AnalysisDiagnostic(
+                    "Roslyn", "DTU2014", AnalysisDiagnosticSeverity.Warning,
+                    $"Analyzer discovery failed for '{(sender as AnalyzerReference)?.FullPath}': {args.Message}"));
+            }
+        }
+
+        foreach (AnalyzerFileReference reference in references)
+        {
+            reference.AnalyzerLoadFailed += OnLoadFailure;
+        }
 
         try
         {
             compilation = await loadedProject.GetCompilationAsync(
                 ct).ConfigureAwait(false);
+
+            // The workspace already requested generators for this language to build
+            // the compilation. GetAnalyzers would additionally instantiate analyzers.
+            if (compilation is not null)
+            {
+                foreach (AnalyzerFileReference reference in references)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!reference.GetGenerators(loadedProject.Language).IsEmpty)
+                    {
+                        generators.Add(Path.GetFullPath(reference.FullPath));
+                    }
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -67,13 +108,21 @@ internal static class AssemblyUsageAnalyzer
         catch (Exception exception)
         {
             List<AnalysisDiagnostic> diagnostics =
-                [.. loadResult.GetDiagnostics(), CreateExceptionDiagnostic(exception)];
+                [.. assetsDiagnostics, .. loadResult.GetDiagnostics(), CreateExceptionDiagnostic(exception)];
 
             return CreateResult(
                 framework,
                 AnalysisStatus.Failed,
                 assemblies: [],
-                diagnostics);
+                diagnostics,
+                GetAnalyzerPaths(loadedProject));
+        }
+        finally
+        {
+            foreach (AnalyzerFileReference reference in references)
+            {
+                reference.AnalyzerLoadFailed -= OnLoadFailure;
+            }
         }
 
         if (compilation is null)
@@ -81,6 +130,7 @@ internal static class AssemblyUsageAnalyzer
             List<AnalysisDiagnostic> diagnostics =
             [
                 .. loadResult.GetDiagnostics(),
+                .. assetsDiagnostics,
                 new AnalysisDiagnostic(
                     Source: "Roslyn",
                     Id: null,
@@ -92,17 +142,20 @@ internal static class AssemblyUsageAnalyzer
                 framework,
                 AnalysisStatus.Failed,
                 assemblies: [],
-                diagnostics);
+                diagnostics,
+                GetAnalyzerPaths(loadedProject));
         }
 
         try
         {
-            return await AnalyzeCompilationAsync(
+            FrameworkUsageAnalysis result = await AnalyzeCompilationAsync(
                 framework,
                 loadResult,
                 loadedProject,
                 compilation,
+                [.. assetsDiagnostics, .. failures.Distinct().OrderBy(item => item.Message, StringComparer.Ordinal)],
                 ct).ConfigureAwait(false);
+            return result with { SourceGeneratorPaths = generators };
         }
         catch (OperationCanceledException)
         {
@@ -111,7 +164,7 @@ internal static class AssemblyUsageAnalyzer
         catch (Exception exception)
         {
             List<AnalysisDiagnostic> diagnostics =
-                [.. loadResult.GetDiagnostics(), CreateExceptionDiagnostic(exception)];
+                [.. assetsDiagnostics, .. loadResult.GetDiagnostics(), CreateExceptionDiagnostic(exception)];
 
             return CreateResult(
                 framework,
@@ -126,6 +179,7 @@ internal static class AssemblyUsageAnalyzer
         RoslynProjectLoadResult loadResult,
         Project project,
         Compilation compilation,
+        IReadOnlyList<AnalysisDiagnostic> assetsDiagnostics,
         CancellationToken ct)
     {
         List<AnalysisDiagnostic> diagnostics = [];
@@ -138,6 +192,7 @@ internal static class AssemblyUsageAnalyzer
                 ct).ConfigureAwait(false);
 
         diagnostics.AddRange(loadResult.GetDiagnostics());
+        diagnostics.AddRange(assetsDiagnostics);
 
         return AnalyzeCompilation(
             framework,
@@ -145,6 +200,7 @@ internal static class AssemblyUsageAnalyzer
             referencedProjectPaths,
             hasUnresolvedProjectReferences,
             diagnostics,
+            GetAnalyzerPaths(project),
             ct);
     }
 
@@ -154,6 +210,25 @@ internal static class AssemblyUsageAnalyzer
         Dictionary<string, string> referencedProjectPaths,
         bool hasUnresolvedProjectReferences,
         IReadOnlyList<AnalysisDiagnostic> knownDiagnostics,
+        CancellationToken ct = default)
+    {
+        return AnalyzeCompilation(
+            framework,
+            compilation,
+            referencedProjectPaths,
+            hasUnresolvedProjectReferences,
+            knownDiagnostics,
+            analyzerReferences: [],
+            ct: ct);
+    }
+
+    internal static FrameworkUsageAnalysis AnalyzeCompilation(
+        EvaluatedTargetFramework framework,
+        Compilation compilation,
+        Dictionary<string, string> referencedProjectPaths,
+        bool hasUnresolvedProjectReferences,
+        IReadOnlyList<AnalysisDiagnostic> knownDiagnostics,
+        IReadOnlyList<string> analyzerReferences,
         CancellationToken ct = default)
     {
         List<AnalysisDiagnostic> diagnostics = [.. knownDiagnostics];
@@ -213,9 +288,16 @@ internal static class AssemblyUsageAnalyzer
 
         bool hasWorkspaceDiagnostics = diagnostics.Any(diagnostic =>
             diagnostic.Source == "MSBuildWorkspace");
+        bool hasUnreliableAssetsDiagnostics = diagnostics.Any(diagnostic =>
+            diagnostic.Source == "NuGetAssets" &&
+                diagnostic.Severity != AnalysisDiagnosticSeverity.Info ||
+            (diagnostic.Source is "NuGetAudit" or "NuGetAuditAvailability") &&
+                diagnostic.Severity == AnalysisDiagnosticSeverity.Error);
         bool isAuthoritative =
+            !diagnostics.Any(diagnostic => diagnostic.Id == "DTU2014") &&
             !hasCompilationErrors &&
             !hasWorkspaceDiagnostics &&
+            !hasUnreliableAssetsDiagnostics &&
             !hasUnresolvedReferences &&
             !hasUnresolvedProjectReferences;
 
@@ -256,13 +338,27 @@ internal static class AssemblyUsageAnalyzer
             .OrderBy(assembly => assembly.Identity, StringComparer.Ordinal)
             .ThenBy(assembly => assembly.Path, StringComparer.Ordinal)];
 
+        IReadOnlyList<RuntimeUsageEvidence> runtimeUsage =
+            RuntimeUsageAnalyzer.Analyze(compilation, ct);
+        diagnostics.AddRange(runtimeUsage
+            .Where(item => item.Name is null)
+            .Select(item => new AnalysisDiagnostic(
+                "RuntimeUsage",
+                "DTU2013",
+                AnalysisDiagnosticSeverity.Warning,
+                item.Detail,
+                TargetFramework: framework.TargetFramework,
+                RuntimeIdentifier: framework.RuntimeIdentifier)));
+
         return CreateResult(
             framework,
             isAuthoritative
                 ? AnalysisStatus.Success
                 : AnalysisStatus.Incomplete,
             assemblies,
-            diagnostics);
+            diagnostics,
+            analyzerReferences ?? [],
+            runtimeUsage);
     }
 
     private static async Task<(Dictionary<string, string> Paths, bool Incomplete)>
@@ -348,7 +444,9 @@ internal static class AssemblyUsageAnalyzer
         EvaluatedTargetFramework framework,
         AnalysisStatus status,
         IReadOnlyList<AssemblyUsage> assemblies,
-        IEnumerable<AnalysisDiagnostic> diagnostics)
+        IEnumerable<AnalysisDiagnostic> diagnostics,
+        IReadOnlyList<string>? analyzerReferences = null,
+        IReadOnlyList<RuntimeUsageEvidence>? runtimeUsage = null)
     {
         AnalysisDiagnostic[] orderedDiagnostics = [.. diagnostics
             .Distinct()
@@ -364,7 +462,19 @@ internal static class AssemblyUsageAnalyzer
             framework.RuntimeIdentifier,
             status,
             assemblies,
-            orderedDiagnostics);
+            orderedDiagnostics,
+            analyzerReferences ?? [],
+            runtimeUsage ?? []);
+    }
+
+    private static string[] GetAnalyzerPaths(Project project)
+    {
+        return [.. project.AnalyzerReferences
+            .Select(reference => reference.FullPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => Path.GetFullPath(path!))
+            .Distinct(PathUtilities.Comparer)
+            .OrderBy(path => path, StringComparer.Ordinal)];
     }
 
     private static AnalysisDiagnostic ConvertCompilationDiagnostic(
@@ -376,7 +486,19 @@ internal static class AssemblyUsageAnalyzer
             Severity: diagnostic.Severity == DiagnosticSeverity.Error
                 ? AnalysisDiagnosticSeverity.Error
                 : AnalysisDiagnosticSeverity.Warning,
-            Message: diagnostic.ToString());
+            Message: diagnostic.GetMessage(CultureInfo.InvariantCulture),
+            Location: GetDiagnosticLocation(diagnostic));
+    }
+
+    private static string? GetDiagnosticLocation(Diagnostic diagnostic)
+    {
+        if (diagnostic.Location == Location.None || !diagnostic.Location.IsInSource)
+        {
+            return null;
+        }
+
+        FileLinePositionSpan span = diagnostic.Location.GetLineSpan();
+        return $"{span.Path}({span.StartLinePosition.Line + 1},{span.StartLinePosition.Character + 1})";
     }
 
     private static AnalysisDiagnostic CreateExceptionDiagnostic(

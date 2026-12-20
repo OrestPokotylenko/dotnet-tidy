@@ -15,16 +15,54 @@ internal static class DependencyUsageAggregator
         CancellationToken ct = default)
     {
         List<DependencyUsage> dependencies = [];
+        var observations = ToolingAssetMatcher.Find(
+            [graph], evaluation.ImportedFiles ?? [], assemblyUsage.AnalyzerReferences ?? [], ct);
+        List<AnalysisDiagnostic> conflicts = [];
+        List<(string Id, DependencyParticipationEvidence Evidence)> evidence = [];
+        foreach (var owners in observations)
+        {
+            if (owners.Count() != 1 || !owners.Single().HasLocation)
+            {
+                conflicts.Add(new AnalysisDiagnostic("DependencyUsage", "DTU2015",
+                    AnalysisDiagnosticSeverity.Warning, $"Ambiguous or missing tooling asset ownership: '{owners.Key}'."));
+                continue;
+            }
 
+            var match = owners.Single();
+            if (!match.IsAnalyzer)
+            {
+                evidence.Add((match.Id, new(DependencyParticipationKind.MsBuildImport, match.Asset,
+                    "The package asset was imported during MSBuild evaluation.")));
+                continue;
+            }
+
+            evidence.Add((match.Id, new(DependencyParticipationKind.AnalyzerReference, match.Asset,
+                "The file was registered as a Roslyn analyzer reference.")));
+            if (assemblyUsage.SourceGeneratorPaths?.Contains(match.Path) == true)
+            {
+                evidence.Add((match.Id, new(DependencyParticipationKind.SourceGenerator, match.Asset,
+                    "Roslyn discovered a source generator for the project language.")));
+            }
+        }
+
+        var participation = evidence.ToLookup(item => item.Id, item => item.Evidence, StringComparer.OrdinalIgnoreCase);
+        AnalysisStatus status = conflicts.Count == 0 ? assemblyUsage.Status :
+            CombineStatus(assemblyUsage.Status, AnalysisStatus.Incomplete);
+
+        List<AnalysisDiagnostic> runtimeDiagnostics = [];
+        var runtime = RuntimeAssetMatcher.Find(graph, assemblyUsage.RuntimeUsage ?? [], runtimeDiagnostics, ct);
         foreach (DependencyNode dependency in graph.Nodes.Values
                      .OrderBy(node => node.Id, StringComparer.OrdinalIgnoreCase))
         {
             ct.ThrowIfCancellationRequested();
-            dependencies.Add(AggregateDependency(
+            var ordinary = AggregateDependency(
                 dependency,
                 graph.PackageFolders,
-                assemblyUsage.Status,
-                mappings.Assemblies));
+                status,
+                mappings.Assemblies,
+                [.. participation[dependency.Id].Distinct().OrderBy(item => item.Kind)
+                    .ThenBy(item => item.AssetPath, StringComparer.Ordinal)]);
+            dependencies.Add(ordinary with { RuntimeUsage = [.. runtime[dependency.Id]] });
         }
 
         AddDeclarationOnlyProjectReferences(
@@ -37,13 +75,15 @@ internal static class DependencyUsageAggregator
             evaluation.Configuration,
             evaluation.Platform,
             evaluation.RuntimeIdentifier,
-            CombineStatus(assemblyUsage.Status, mappings.Status),
+            CombineStatus(status, mappings.Status),
             [.. dependencies
                 .OrderBy(dependency => dependency.Type)
                 .ThenBy(dependency => dependency.Id, StringComparer.Ordinal)],
             mappings.Assemblies,
             OrderDiagnostics([
                 .. assemblyUsage.Diagnostics,
+                .. conflicts,
+                .. runtimeDiagnostics,
                 .. mappings.Diagnostics
             ]));
     }
@@ -68,7 +108,8 @@ internal static class DependencyUsageAggregator
         DependencyNode dependency,
         IReadOnlyList<string> packageFolders,
         AnalysisStatus analysisStatus,
-        IReadOnlyList<AssemblyDependencyMapping> mappings)
+        IReadOnlyList<AssemblyDependencyMapping> mappings,
+        DependencyParticipationEvidence[] participationEvidence)
     {
         AssemblyDependencyMapping[] associatedMappings = [.. mappings.Where(
             mapping => mapping.Candidates.Any(candidate =>
@@ -85,7 +126,19 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2001",
-                "Roslyn analysis was not complete and authoritative.");
+                "Roslyn analysis was not complete and authoritative.",
+                participationEvidence);
+        }
+
+        if (participationEvidence.Any(item => item.IsPositive))
+        {
+            return CreateUsage(
+                dependency,
+                DependencyUsageStatus.Used,
+                associatedMappings,
+                "DTU2011",
+                "The dependency participates in the evaluated build or compilation outside ordinary source assembly usage.",
+                participationEvidence);
         }
 
         bool hasReliableUsedAssembly = associatedMappings.Any(mapping =>
@@ -99,7 +152,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Used,
                 associatedMappings,
                 "DTU2002",
-                "At least one reliably associated assembly is used.");
+                "At least one reliably associated assembly is used.",
+                participationEvidence);
         }
 
         if (!dependency.Assets.HasLibraryInventory)
@@ -109,7 +163,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2003",
-                "The restored library inventory is incomplete.");
+                "The restored library inventory is incomplete.",
+                participationEvidence);
         }
 
         if (dependency.Assets.Compile.Count == 0)
@@ -119,7 +174,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.NotApplicable,
                 associatedMappings,
                 "DTU2004",
-                "The dependency provides no relevant compile-time assemblies.");
+                "The dependency provides no relevant compile-time assemblies.",
+                participationEvidence);
         }
 
         if (associatedMappings.Any(mapping =>
@@ -131,25 +187,20 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2005",
-                "Assembly ownership or usage evidence is incomplete or ambiguous.");
+                "Assembly ownership or usage evidence is incomplete or ambiguous.",
+                participationEvidence);
         }
 
-        string[] unaccountedPackageAssets = dependency.Type ==
-            DependencyType.Package
-            ? GetUnaccountedPackageAssets(
-                dependency,
-                packageFolders,
-                associatedMappings)
-            : [];
-
-        if (unaccountedPackageAssets.Length > 0)
+        if (dependency.Type == DependencyType.Package &&
+            GetCompileAssetProblem(dependency, packageFolders, associatedMappings) is string problem)
         {
             return CreateUsage(
                 dependency,
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2006",
-                $"Package '{dependency.Id}' version '{dependency.Version}' has expected compile assets that are missing or were not observed by Roslyn: {string.Join(", ", unaccountedPackageAssets.Select(asset => $"'{asset}'"))}. Verify the package installation and run 'dotnet restore'.");
+                $"Package '{dependency.Id}' version '{dependency.Version}'. {problem}",
+                participationEvidence);
         }
 
         if (dependency.Type == DependencyType.Project &&
@@ -160,7 +211,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2007",
-                "The project dependency did not have a reliably associated compilation reference.");
+                "The project dependency did not have a reliably associated compilation reference.",
+                participationEvidence);
         }
 
         if (dependency.Type == DependencyType.Unknown)
@@ -170,7 +222,8 @@ internal static class DependencyUsageAggregator
                 DependencyUsageStatus.Unknown,
                 associatedMappings,
                 "DTU2008",
-                "The dependency type is unsupported for compile-time usage aggregation.");
+                "The dependency type is unsupported for compile-time usage aggregation.",
+                participationEvidence);
         }
 
         return CreateUsage(
@@ -178,17 +231,23 @@ internal static class DependencyUsageAggregator
             DependencyUsageStatus.NotUsed,
             associatedMappings,
             "DTU2009",
-            "All relevant compile-time assemblies are accounted for and none are used.");
+            "All relevant compile-time assemblies are accounted for and none are used.",
+            participationEvidence);
     }
 
-    private static string[] GetUnaccountedPackageAssets(
+    private static string? GetCompileAssetProblem(
         DependencyNode dependency,
         IReadOnlyList<string> packageFolders,
         IReadOnlyList<AssemblyDependencyMapping> mappings)
     {
         if (dependency.PackagePath is null || packageFolders.Count == 0)
         {
-            return [.. dependency.Assets.Compile];
+            string missingInfo = dependency.PackagePath is null
+                ? "the package installation path"
+                : "the package folders";
+            return $"Cannot verify compile assets because restore metadata lacks {missingInfo}. " +
+                $"Expected assets: {FormatAssets(dependency.Assets.Compile)}. " +
+                "Run 'dotnet restore' and verify the package paths in project.assets.json.";
         }
 
         var mappedPaths = mappings
@@ -198,10 +257,12 @@ internal static class DependencyUsageAggregator
             .Select(candidate => candidate.AssetPath!)
             .ToHashSet(PathUtilities.Comparer);
 
-        List<string> unaccountedAssets = [];
+        List<string> missing = [];
+        List<string> unobserved = [];
 
         foreach (string asset in dependency.Assets.Compile)
         {
+            bool installed = false;
             bool accountedFor = false;
 
             foreach (string packageFolder in packageFolders)
@@ -210,7 +271,13 @@ internal static class DependencyUsageAggregator
                     Path.Combine(dependency.PackagePath, asset),
                     packageFolder);
 
-                if (File.Exists(assetPath) && mappedPaths.Contains(assetPath))
+                if (!File.Exists(assetPath))
+                {
+                    continue;
+                }
+
+                installed = true;
+                if (mappedPaths.Contains(assetPath))
                 {
                     accountedFor = true;
                     break;
@@ -219,11 +286,32 @@ internal static class DependencyUsageAggregator
 
             if (!accountedFor)
             {
-                unaccountedAssets.Add(asset);
+                (installed ? unobserved : missing).Add(asset);
             }
         }
 
-        return [.. unaccountedAssets];
+        if (missing.Count == 0 && unobserved.Count == 0)
+        {
+            return null;
+        }
+
+        List<string> problems = [];
+        if (missing.Count > 0)
+        {
+            problems.Add($"Compile assets not found in any configured package folder: {FormatAssets(missing)}. " +
+                "Verify the package installation and run 'dotnet restore' with a fresh package folder.");
+        }
+
+        if (unobserved.Count > 0)
+        {
+            problems.Add($"Installed compile assets without a matching Roslyn reference: {FormatAssets(unobserved)}. " +
+                "Check MSBuild reference resolution and conflict diagnostics for this target framework.");
+        }
+
+        return string.Join(" ", problems);
+
+        static string FormatAssets(IEnumerable<string> assets) =>
+            string.Join(", ", assets.Order(StringComparer.Ordinal).Select(asset => $"'{asset}'"));
     }
 
     private static void AddDeclarationOnlyProjectReferences(
@@ -273,7 +361,8 @@ internal static class DependencyUsageAggregator
         DependencyUsageStatus status,
         IReadOnlyList<AssemblyDependencyMapping> mappings,
         string diagnosticId,
-        string message)
+        string message,
+        IReadOnlyList<DependencyParticipationEvidence>? participationEvidence = null)
     {
         return new DependencyUsage(
             dependency.Id,
@@ -293,7 +382,9 @@ internal static class DependencyUsageAggregator
                         ? AnalysisDiagnosticSeverity.Warning
                         : AnalysisDiagnosticSeverity.Info,
                     message)
-            ]);
+            ],
+            participationEvidence ?? [],
+            []);
     }
 
     private static AnalysisDiagnostic[] OrderDiagnostics(

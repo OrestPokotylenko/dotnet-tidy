@@ -31,7 +31,11 @@ internal static class DependencyContextClassifier
         HashSet<string> positivelyUsedNodes = graph.Nodes.Values
             .Where(node => DependencyClassificationMatcher.HasReliableOwnUsage(
                 node,
-                usageByNode))
+                usageByNode) ||
+                (usage.Status == AnalysisStatus.Success &&
+                 DependencyClassificationMatcher.GetUsage(node, usageByNode)?.HasReliableParticipation == true &&
+                 (!declarationsByNode.TryGetValue(node.Id, out var matches) ||
+                  (matches.Count == 1 && matches[0].Identity.IsReliable))))
             .Select(node => node.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         IReadOnlyDictionary<string, string> usedDescendantWitnesses =
@@ -40,6 +44,33 @@ internal static class DependencyContextClassifier
             GetExclusiveUsedTargetsByRoot(
                 graphIndex,
                 positivelyUsedNodes);
+        // Runtime requests explain paths but never participate in the positive usage traversal.
+        var runtimePaths = new Dictionary<string, List<DependencyClassificationReason>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var target in graph.Nodes.Values.OrderBy(node => node.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            if (DependencyClassificationMatcher.GetUsage(target, usageByNode)?.RuntimeUsage is not { Count: > 0 } requests)
+            {
+                continue;
+            }
+
+            string? exclusive = graphIndex.GetExclusiveDirectRoot(target.Id);
+            foreach (string ancestor in graphIndex.FindAncestorsOfAny([target.Id], ct).Keys)
+            {
+                if (!graph.Nodes[ancestor].IsDirectDependency ||
+                    string.Equals(ancestor, target.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (!runtimePaths.TryGetValue(ancestor, out var reasons))
+                {
+                    reasons = [];
+                    runtimePaths.Add(ancestor, reasons);
+                }
+                AddRuntimeUsageEvidence(requests, reasons, context.TargetFramework, target.Id,
+                    string.Equals(exclusive, ancestor, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
         HashSet<DependencyDeclarationIdentity> emittedDeclarations = [];
 
         foreach (DependencyNode node in graph.Nodes.Values.OrderBy(
@@ -59,9 +90,11 @@ internal static class DependencyContextClassifier
                     node,
                     declaration: null,
                     isDeclarationAmbiguous: false,
+                    usage.Status,
                     usageByNode,
                     exclusiveUsedTargetsByRoot,
                     usedDescendantWitnesses,
+                    runtimePaths.GetValueOrDefault(node.Id),
                     ignoredDeclarations);
                 continue;
             }
@@ -78,9 +111,11 @@ internal static class DependencyContextClassifier
                     node,
                     declaration,
                     ambiguous,
+                    usage.Status,
                     usageByNode,
                     exclusiveUsedTargetsByRoot,
                     usedDescendantWitnesses,
+                    runtimePaths.GetValueOrDefault(node.Id),
                     ignoredDeclarations);
             }
         }
@@ -138,9 +173,11 @@ internal static class DependencyContextClassifier
         DependencyNode node,
         DependencyDeclaration? declaration,
         bool isDeclarationAmbiguous,
+        AnalysisStatus frameworkStatus,
         IReadOnlyDictionary<string, DependencyUsage[]> usageByNode,
         Dictionary<string, List<string>> exclusiveUsedTargetsByRoot,
         IReadOnlyDictionary<string, string> usedDescendantWitnesses,
+        List<DependencyClassificationReason>? runtimePaths,
         IReadOnlySet<DependencyDeclarationIdentity>? ignoredDeclarations)
     {
         List<DependencyClassificationReason> reasons = [];
@@ -186,11 +223,32 @@ internal static class DependencyContextClassifier
                 reasons);
         }
 
+        if (usage is not null)
+        {
+            AddParticipationEvidence(usage, reasons);
+            AddRuntimeUsageEvidence(usage.RuntimeUsage ?? [], reasons, context.TargetFramework);
+        }
+        if (runtimePaths is not null)
+        {
+            reasons.AddRange(runtimePaths);
+        }
+
         if (DependencyClassificationMatcher.HasReliableOwnUsage(
                 node,
                 usageByNode))
         {
             AddPositiveEvidence(node, usage, reasons);
+            return CreateResult(
+                context,
+                node,
+                declaration,
+                DependencyClassification.Used,
+                modificationAllowed,
+                reasons);
+        }
+
+        if (frameworkStatus == AnalysisStatus.Success && usage?.HasReliableParticipation == true)
+        {
             return CreateResult(
                 context,
                 node,
@@ -241,7 +299,8 @@ internal static class DependencyContextClassifier
                 reasons);
         }
 
-        if (usage.Status == DependencyUsageStatus.Unknown)
+        if (usage.Status == DependencyUsageStatus.Unknown ||
+            (frameworkStatus != AnalysisStatus.Success && usage.HasReliableParticipation))
         {
             reasons.Add(Create(
                 DependencyClassificationReasonCode.IncompleteAnalysis,

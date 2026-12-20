@@ -72,8 +72,15 @@ jobs:
       - name: Build test target
         run: dotnet build "$BUILD_TARGET" --configuration "$BUILD_CONFIGURATION" --no-restore
 
+      - name: Run Windows integration tests and verify persistent environment
+        if: runner.os == 'Windows' && endsWith(env.TEST_TARGET, 'DotnetTidy.IntegrationTests.csproj') && !inputs['collect-coverage']
+        shell: pwsh
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: ./.github/scripts/verify-windows-environment.ps1
+
       - name: Run tests
-        if: ${{ ! inputs['collect-coverage'] }}
+        if: ${{ ! inputs['collect-coverage'] && !(runner.os == 'Windows' && endsWith(env.TEST_TARGET, 'DotnetTidy.IntegrationTests.csproj')) }}
         run: >-
           dotnet test "$TEST_TARGET"
           --configuration "$BUILD_CONFIGURATION"

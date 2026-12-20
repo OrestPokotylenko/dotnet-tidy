@@ -10,10 +10,17 @@ internal static class DependencyAssetsReader
         LockFileLibrary? library)
     {
         string[] buildAssets = GetPaths(targetLibrary.Build);
+        string[] runtimeAssets = GetPaths(targetLibrary.RuntimeAssemblies);
+        string[] syntheticRuntimeAssets = string.Equals(
+                targetLibrary.Type,
+                "project",
+                StringComparison.OrdinalIgnoreCase)
+            ? [.. runtimeAssets.Where(IsProjectReferencePlaceholder)]
+            : [];
 
         return new DependencyAssets(
             Compile: GetPaths(targetLibrary.CompileTimeAssemblies),
-            Runtime: GetPaths(targetLibrary.RuntimeAssemblies),
+            Runtime: runtimeAssets,
             Native: GetPaths(targetLibrary.NativeLibraries),
 
             Build: [.. buildAssets.Where(path =>
@@ -31,11 +38,14 @@ internal static class DependencyAssetsReader
 
             Analyzers: GetAnalyzers(library),
             ContentFiles: GetPaths(targetLibrary.ContentFiles),
-            RuntimeTargets: GetPaths(targetLibrary.RuntimeTargets),
+            RuntimeTargets: [.. targetLibrary.RuntimeTargets
+                .Where(item => IsActualAsset(item.Path))
+                .Select(item => new RuntimeTargetAsset(item.Path, item.Runtime, item.AssetType))],
             Resources: GetPaths(targetLibrary.ResourceAssemblies),
             Tools: GetPaths(targetLibrary.ToolsAssemblies),
 
-            HasLibraryInventory: library is not null);
+            HasLibraryInventory: library is not null,
+            SyntheticRuntimeAssets: syntheticRuntimeAssets);
     }
 
     private static string[] GetPaths(
@@ -68,5 +78,13 @@ internal static class DependencyAssetsReader
             Path.GetFileName(path),
             "_._",
             StringComparison.Ordinal);
+    }
+
+    private static bool IsProjectReferencePlaceholder(string path)
+    {
+        string normalizedPath = path.Replace('\\', '/');
+        return normalizedPath.StartsWith(
+            "bin/placeholder/",
+            StringComparison.OrdinalIgnoreCase);
     }
 }

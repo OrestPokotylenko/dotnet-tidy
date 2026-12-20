@@ -45,7 +45,9 @@ public sealed class DependencyAssetsReaderTests
                 new LockFileRuntimeTarget(
                     "runtimes/win-x64/lib/net10.0/Example.dll",
                     "win-x64",
-                    "runtime")
+                    "runtime"),
+                new LockFileRuntimeTarget("runtimes/linux-x64/native/libexample.so", "linux-x64", "native"),
+                new LockFileRuntimeTarget("runtimes/linux-x64/native/_._", "linux-x64", "native")
             ],
             ResourceAssemblies =
             [
@@ -73,6 +75,7 @@ public sealed class DependencyAssetsReaderTests
 
         Assert.Equal(["ref/net10.0/Example.dll"], assets.Compile);
         Assert.Equal(["lib/net10.0/Example.dll"], assets.Runtime);
+        Assert.Empty(assets.SyntheticRuntimeAssets ?? []);
         Assert.Equal(
             ["runtimes/win-x64/native/example.dll"],
             assets.Native);
@@ -90,7 +93,10 @@ public sealed class DependencyAssetsReaderTests
             ],
             assets.Analyzers);
         Assert.Single(assets.ContentFiles);
-        Assert.Single(assets.RuntimeTargets);
+        Assert.Equal([
+            new RuntimeTargetAsset("runtimes/win-x64/lib/net10.0/Example.dll", "win-x64", "runtime"),
+            new RuntimeTargetAsset("runtimes/linux-x64/native/libexample.so", "linux-x64", "native")
+        ], assets.RuntimeTargets);
         Assert.Single(assets.Resources);
         Assert.Single(assets.Tools);
         Assert.True(assets.HasLibraryInventory);
@@ -105,5 +111,52 @@ public sealed class DependencyAssetsReaderTests
 
         Assert.Empty(assets.Analyzers);
         Assert.False(assets.HasLibraryInventory);
+    }
+
+    [Fact]
+    public void Read_ProjectReference_IdentifiesSyntheticRuntimeAssetsWithoutRemovingThem()
+    {
+        var target = new LockFileTargetLibrary
+        {
+            Type = "project",
+            RuntimeAssemblies =
+            [
+                new LockFileItem("bin/placeholder/Referenced.dll"),
+                new LockFileItem("lib/net10.0/Physical.dll"),
+                new LockFileItem("BIN\\PLACEHOLDER\\Other.dll")
+            ]
+        };
+
+        DependencyAssets assets = DependencyAssetsReader.Read(target, library: null);
+
+        Assert.Equal(
+            [
+                "bin/placeholder/Referenced.dll",
+                "lib/net10.0/Physical.dll",
+                "BIN\\PLACEHOLDER\\Other.dll"
+            ],
+            assets.Runtime);
+        Assert.Equal(
+            [
+                "bin/placeholder/Referenced.dll",
+                "BIN\\PLACEHOLDER\\Other.dll"
+            ],
+            assets.SyntheticRuntimeAssets);
+    }
+
+    [Fact]
+    public void Read_PackageWithPlaceholderPath_DoesNotClassifyItAsSynthetic()
+    {
+        var target = new LockFileTargetLibrary
+        {
+            Type = "package",
+            RuntimeAssemblies =
+            [new LockFileItem("bin/placeholder/Package.dll")]
+        };
+
+        DependencyAssets assets = DependencyAssetsReader.Read(target, library: null);
+
+        Assert.Equal(["bin/placeholder/Package.dll"], assets.Runtime);
+        Assert.Empty(assets.SyntheticRuntimeAssets ?? []);
     }
 }

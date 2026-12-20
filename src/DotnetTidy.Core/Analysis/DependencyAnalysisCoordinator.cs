@@ -205,6 +205,14 @@ internal static class DependencyAnalysisCoordinator
 
         if (graphs.Count == 0)
         {
+            foreach (EvaluatedTargetFramework framework in project.TargetFrameworks)
+            {
+                if (File.Exists(framework.AssetsFilePath))
+                {
+                    coordinatorDiagnostics.AddRange(
+                        AssetsDiagnosticReader.Read(project.Path, framework));
+                }
+            }
             ProjectDependencyClassificationAnalysis unavailableClassification =
                 CreateUnavailableClassification(project, ct);
 
@@ -258,13 +266,15 @@ internal static class DependencyAnalysisCoordinator
 
         AnalysisDiagnostic[] diagnostics = OrderDiagnostics([
             .. coordinatorDiagnostics,
+            .. classification.Diagnostics,
             .. assemblyUsage.Frameworks.SelectMany(framework =>
                 framework.Diagnostics),
             .. references.SelectMany(reference => reference.Diagnostics),
             .. usage.Frameworks.SelectMany(framework => framework.Diagnostics)
         ]);
 
-        bool complete = assemblyUsage.Frameworks.Count ==
+        bool complete = classification.Diagnostics.Count == 0 &&
+                        assemblyUsage.Frameworks.Count ==
                             project.TargetFrameworks.Count &&
                         references.Count == project.TargetFrameworks.Count &&
                         usage.Frameworks.Count == project.TargetFrameworks.Count &&
@@ -309,6 +319,15 @@ internal static class DependencyAnalysisCoordinator
             LockFile lockFile = AssetsFileReader.Read(assetsFiles[0]);
             AssetsFileValidator.Validate(lockFile, project);
             return DependencyGraphBuilder.Build(lockFile);
+        }
+        catch (FileNotFoundException exception) when (
+            PathUtilities.Comparer.Equals(exception.FileName, assetsFiles[0]))
+        {
+            diagnostics.Add(CreateCoordinatorDiagnostic(
+                "DTA5004",
+                AnalysisDiagnosticSeverity.Error,
+                $"Dependency assets file was not found: {assetsFiles[0]}. Run 'dotnet restore'."));
+            return [];
         }
         catch (Exception exception) when (exception is
             IOException or

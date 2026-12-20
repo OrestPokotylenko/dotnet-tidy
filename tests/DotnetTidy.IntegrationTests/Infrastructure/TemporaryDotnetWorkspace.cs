@@ -59,7 +59,6 @@ internal sealed class TemporaryDotnetWorkspace : IDisposable
             ["DOTNET_CLI_HOME"] = CliHomePath,
             ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
             ["DOTNET_NOLOGO"] = "1",
-            ["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1",
             ["NUGET_HTTP_CACHE_PATH"] = HttpCachePath,
             ["NUGET_PACKAGES"] = PackageCachePath
         };

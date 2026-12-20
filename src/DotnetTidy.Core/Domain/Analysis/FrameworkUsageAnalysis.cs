@@ -7,4 +7,7 @@ internal sealed record FrameworkUsageAnalysis(
     string? RuntimeIdentifier,
     AnalysisStatus Status,
     IReadOnlyList<AssemblyUsage> Assemblies,
-    IReadOnlyList<AnalysisDiagnostic> Diagnostics);
+    IReadOnlyList<AnalysisDiagnostic> Diagnostics,
+    IReadOnlyList<string>? AnalyzerReferences = null,
+    IReadOnlyList<RuntimeUsageEvidence>? RuntimeUsage = null,
+    IReadOnlySet<string>? SourceGeneratorPaths = null);

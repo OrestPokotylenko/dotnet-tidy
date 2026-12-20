@@ -107,13 +107,74 @@ internal static class DependencyClassificationReasonFactory
         }
     }
 
+    public static void AddParticipationEvidence(
+        DependencyUsage usage,
+        List<DependencyClassificationReason> reasons)
+    {
+        foreach (DependencyParticipationEvidence evidence in
+                 usage.ParticipationEvidence ?? [])
+        {
+            DependencyClassificationReasonCode code = evidence.Kind switch
+            {
+                DependencyParticipationKind.MsBuildImport =>
+                    DependencyClassificationReasonCode.MsBuildParticipationObserved,
+                DependencyParticipationKind.AnalyzerReference =>
+                    DependencyClassificationReasonCode.AnalyzerReferenceRegistered,
+                DependencyParticipationKind.SourceGenerator =>
+                    DependencyClassificationReasonCode.SourceGeneratorDiscovered,
+                _ => throw new InvalidOperationException(
+                    $"Unsupported participation kind '{evidence.Kind}'.")
+            };
+
+            reasons.Add(Create(
+                code,
+                evidence.IsPositive
+                    ? DependencyClassificationReasonKind.Supporting
+                    : DependencyClassificationReasonKind.Informational,
+                evidence.Detail,
+                [new DependencyClassificationEvidence(
+                    "Asset",
+                    evidence.AssetPath)]));
+        }
+    }
+
+    public static void AddRuntimeUsageEvidence(
+        IEnumerable<RuntimeUsageEvidence> evidence,
+        List<DependencyClassificationReason> reasons,
+        string targetFramework,
+        string? descendant = null,
+        bool exclusive = false)
+    {
+        foreach (RuntimeUsageEvidence item in evidence)
+        {
+            if (item.Match is not { } match)
+            {
+                continue;
+            }
+
+            string path = descendant is null ? string.Empty : exclusive
+                ? $"Only known direct path to '{descendant}'. "
+                : $"Alternative direct paths to '{descendant}' exist. ";
+            string selection = match.IsCandidate
+                ? $"Unselected {match.AssetType} candidate for {match.RuntimeIdentifier}"
+                : $"Selected {match.AssetType} asset ({match.RuntimeIdentifier ?? "portable"})";
+            reasons.Add(Create(
+                descendant is null ? DependencyClassificationReasonCode.RuntimeLoadRequestMatched
+                    : DependencyClassificationReasonCode.TransitiveRuntimeLoadRequestMatched,
+                DependencyClassificationReasonKind.Supporting,
+                $"{path}{item.Detail} Filename match only. Runtime resolution is unverified.",
+                [new("Source", item.SourcePath ?? "<unknown>"), new($"{selection} in {targetFramework}", match.Path)]));
+        }
+    }
+
     public static void AddAssetReasons(
         DependencyAssets assets,
         List<DependencyClassificationReason> reasons)
     {
-        AddAssetReason(assets.Runtime, DependencyClassificationReasonCode.RuntimeAssetsPresent, "runtime", reasons);
+        AddRuntimeAssetReasons(assets, reasons);
         AddAssetReason(assets.Native, DependencyClassificationReasonCode.NativeAssetsPresent, "native", reasons);
-        AddAssetReason(assets.RuntimeTargets, DependencyClassificationReasonCode.RuntimeTargetsPresent, "runtime target", reasons);
+        AddAssetReason([.. assets.RuntimeTargets.Select(target => target.Path)],
+            DependencyClassificationReasonCode.RuntimeTargetsPresent, "RID-specific candidate", reasons);
         AddAssetReason(assets.Build, DependencyClassificationReasonCode.BuildAssetsPresent, "build", reasons);
         AddAssetReason(assets.BuildTransitive, DependencyClassificationReasonCode.BuildTransitiveAssetsPresent, "build-transitive", reasons);
         AddAssetReason(assets.BuildMultiTargeting, DependencyClassificationReasonCode.BuildMultiTargetingAssetsPresent, "build-multitargeting", reasons);
@@ -148,6 +209,28 @@ internal static class DependencyClassificationReasonFactory
             $"The dependency provides {description} assets.",
             assets.Select(asset => new DependencyClassificationEvidence(
                 "Asset",
+                asset))));
+    }
+
+    private static void AddRuntimeAssetReasons(
+        DependencyAssets assets,
+        List<DependencyClassificationReason> reasons)
+    {
+        if (assets.Runtime.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<string> syntheticAssets = (assets.SyntheticRuntimeAssets ?? [])
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        reasons.Add(Create(
+            DependencyClassificationReasonCode.RuntimeAssetsPresent,
+            DependencyClassificationReasonKind.Blocking,
+            "The dependency provides runtime assets.",
+            assets.Runtime.Select(asset => new DependencyClassificationEvidence(
+                syntheticAssets.Contains(asset)
+                    ? "Synthetic project-reference asset"
+                    : "Asset",
                 asset))));
     }
 }

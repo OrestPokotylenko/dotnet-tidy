@@ -1,3 +1,4 @@
+using System.Text.Json;
 using NuGet.Common;
 using NuGet.ProjectModel;
 
@@ -16,7 +17,9 @@ internal static class AssetsFileReader
                 fullPath);
         }
 
-        LockFile lockFile = new LockFileFormat().Read(fullPath);
+        byte[] snapshot = File.ReadAllBytes(fullPath);
+        using MemoryStream stream = new(snapshot, writable: false);
+        LockFile lockFile = new LockFileFormat().Read(stream, fullPath);
 
         if (lockFile.Targets.Count == 0)
         {
@@ -25,6 +28,17 @@ internal static class AssetsFileReader
         }
 
         ValidateRestoreErrors(lockFile);
+
+        try
+        {
+            RestoredPackageAssets.Apply(snapshot, lockFile.PackageSpec
+                ?? throw new InvalidDataException("Package specification is missing."));
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException(
+                $"Invalid or duplicate restore metadata in '{fullPath}'. Run 'dotnet restore'.", exception);
+        }
 
         return lockFile;
     }

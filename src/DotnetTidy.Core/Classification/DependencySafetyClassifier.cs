@@ -18,6 +18,8 @@ internal static class DependencySafetyClassifier
         ct.ThrowIfCancellationRequested();
         List<ContextDependencyClassification> contexts = [];
         List<ContextDependencyDeclarations> declarationsByContext = [];
+        List<DependencyGraphIndex> indexes = [];
+        bool authoritative = true;
 
         foreach (EvaluatedTargetFramework evaluation in project.TargetFrameworks)
         {
@@ -69,6 +71,12 @@ internal static class DependencySafetyClassifier
                 continue;
             }
 
+            if (project.OuterBuild is not null)
+            {
+                indexes.Add(graphIndex!);
+                authoritative &= matchingUsage[0].Status == AnalysisStatus.Success;
+            }
+
             contexts.AddRange(DependencyContextClassifier.Classify(
                 project.Path,
                 context,
@@ -100,6 +108,7 @@ internal static class DependencySafetyClassifier
             .ThenBy(result => result.DeclarationIdentity?.SourceLine)
             .ThenBy(result => result.DeclarationIdentity?.Occurrence)];
 
+        List<AnalysisDiagnostic> diagnostics = [];
         return new ProjectDependencyClassificationAnalysis(
             project.Path,
             orderedContexts,
@@ -107,7 +116,13 @@ internal static class DependencySafetyClassifier
                 project,
                 declarationsByContext,
                 orderedContexts,
-                ct));
+                indexes,
+                authoritative && indexes.Count == project.TargetFrameworks.Count,
+                diagnostics,
+                ct))
+        {
+            Diagnostics = diagnostics
+        };
     }
 
     internal static EvaluationContextIdentity CreateContext(

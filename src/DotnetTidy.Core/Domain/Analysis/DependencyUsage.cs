@@ -13,4 +13,11 @@ internal sealed record DependencyUsage(
     DependencyAssets? Assets,
     ProjectReference? ProjectReference,
     IReadOnlyList<AssemblyDependencyMapping> Assemblies,
-    IReadOnlyList<AnalysisDiagnostic> Diagnostics);
+    IReadOnlyList<AnalysisDiagnostic> Diagnostics,
+    IReadOnlyList<DependencyParticipationEvidence>? ParticipationEvidence = null,
+    IReadOnlyList<RuntimeUsageEvidence>? RuntimeUsage = null)
+{
+    public bool HasReliableParticipation =>
+        Status != DependencyUsageStatus.Unknown &&
+        ParticipationEvidence?.Any(item => item.IsPositive) == true;
+}

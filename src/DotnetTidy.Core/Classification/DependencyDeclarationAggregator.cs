@@ -1,5 +1,9 @@
+using DotnetTidy.Core.Analysis;
+using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Classification;
+using DotnetTidy.Core.Domain.Dependencies;
 using DotnetTidy.Core.Domain.Evaluation;
+using DotnetTidy.Core.IO;
 using static DotnetTidy.Core.Classification.DependencyClassificationReasonFactory;
 
 namespace DotnetTidy.Core.Classification;
@@ -10,6 +14,9 @@ internal static class DependencyDeclarationAggregator
         EvaluatedProject project,
         IReadOnlyList<ContextDependencyDeclarations> declarationsByContext,
         IReadOnlyList<ContextDependencyClassification> contextResults,
+        IReadOnlyList<DependencyGraphIndex> indexes,
+        bool authoritative,
+        List<AnalysisDiagnostic> diagnostics,
         CancellationToken ct)
     {
         IOrderedEnumerable<IGrouping<
@@ -27,6 +34,7 @@ internal static class DependencyDeclarationAggregator
                     StringComparer.Ordinal)
                 .ThenBy(group => group.Key.Occurrence);
         List<DependencyDeclarationClassification> results = [];
+        var outerImports = GetOuterImports(project.OuterBuild, indexes, authoritative, diagnostics, ct);
 
         foreach (IGrouping<
                      DependencyDeclarationIdentity,
@@ -65,19 +73,165 @@ internal static class DependencyDeclarationAggregator
                 .OrderBy(reason => reason.Code)
                 .ThenBy(reason => reason.Message, StringComparer.Ordinal)];
 
+            DependencyClassification classification = AggregateClassification(orderedContexts);
+            if (declaration.Type == DependencyType.Package &&
+                classification != DependencyClassification.Ignored &&
+                outerImports.TryGetValue(declaration.Id, out var imports))
+            {
+                bool consistent = orderedContexts.All(context =>
+                    context.Presence == DependencyPresence.Present && context.IsDirectDependency) &&
+                    orderedContexts.Select(context => context.Version).Distinct().Count() == 1;
+                foreach (var import in imports)
+                {
+                    var reason = import.Reason;
+                    if (reason.Code == DependencyClassificationReasonCode.OuterBuildImportObserved &&
+                        (!consistent || group.Key != import.Identity))
+                    {
+                        reason = Unresolved(declaration.Id, "inconsistent declaration or resolved version", diagnostics);
+                    }
+
+                    if (reason.Code == DependencyClassificationReasonCode.OuterBuildImportObserved &&
+                        orderedContexts.All(context => context.Classification is
+                            DependencyClassification.Used or DependencyClassification.PossiblyUnused))
+                    {
+                        classification = DependencyClassification.Used;
+                    }
+                    else if (reason.Kind == DependencyClassificationReasonKind.Blocking &&
+                             classification == DependencyClassification.PossiblyUnused)
+                    {
+                        classification = DependencyClassification.Unknown;
+                    }
+                    reasons = [.. reasons, reason];
+                }
+            }
+
             results.Add(new DependencyDeclarationClassification(
                 group.Key,
                 declaration.Id,
-                AggregateClassification(orderedContexts),
+                classification,
                 orderedContexts
                     .Where(result =>
                         result.Presence == DependencyPresence.Present)
                     .All(result => result.IsModificationAllowed),
                 orderedContexts,
-                reasons));
+                reasons,
+                declaration.Location?.FilePath));
         }
 
         return [.. results];
+    }
+
+    private sealed record OuterImport(
+        DependencyDeclarationIdentity? Identity, DependencyClassificationReason Reason);
+
+    private static Dictionary<string, List<OuterImport>> GetOuterImports(
+        EvaluatedOuterBuild? outer,
+        IReadOnlyList<DependencyGraphIndex> indexes,
+        bool authoritative,
+        List<AnalysisDiagnostic> diagnostics,
+        CancellationToken ct)
+    {
+        Dictionary<string, List<OuterImport>> result = new(StringComparer.OrdinalIgnoreCase);
+        if (outer is null || indexes.Count == 0)
+        {
+            return result;
+        }
+
+        var declarations = DependencyDeclarationFactory.Create(outer.PackageReferences, [])
+            .ToLookup(item => item.Id, StringComparer.OrdinalIgnoreCase);
+        // Keep one observation per path and graph until conditional applicability
+        // is known. A package can resolve in a context that excludes its build assets.
+        var observations = indexes
+            .SelectMany(index => ToolingAssetMatcher.Find([index.Graph], outer.ImportedFiles, [], ct))
+            .GroupBy(group => group.Key, PathUtilities.Comparer);
+        foreach (var observation in observations)
+        {
+            ct.ThrowIfCancellationRequested();
+            var owners = observation.SelectMany(group => group).Distinct().ToArray();
+            bool ambiguous = owners.Length != 1 || !owners[0].HasLocation;
+            var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool exclusive = observation.Count() == indexes.Count;
+            foreach (var owner in owners)
+            {
+                foreach (var index in indexes)
+                {
+                    if (!index.Graph.Nodes.TryGetValue(owner.Id, out var node))
+                    {
+                        exclusive = false;
+                        continue;
+                    }
+
+                    ambiguous |= node.Version != owner.Version || node.Type != DependencyType.Package;
+                    // A direct owner participates independently of alternative paths to it.
+                    string? root = node.IsDirectDependency ? node.Id : index.GetExclusiveDirectRoot(node.Id);
+                    if (root is null)
+                    {
+                        exclusive = false;
+                        continue;
+                    }
+
+                    roots.Add(root);
+                }
+            }
+
+            if (ambiguous)
+            {
+                var reason = Unresolved(observation.Key, "ambiguous or missing package ownership", diagnostics);
+                foreach (string root in roots)
+                {
+                    Add(root, new(null, reason));
+                }
+                continue;
+            }
+
+            // An outer import has no TFM. Never assign it to one of several
+            // alternative roots or infer which conditional graph supplied it.
+            if (!exclusive || roots.Count != 1)
+            {
+                continue;
+            }
+
+            string id = roots.Single();
+            var candidates = declarations[id];
+            if (candidates.Count() != 1 || !candidates.Single().Identity.IsReliable)
+            {
+                Add(id, new(null, Unresolved(observation.Key, "missing or ambiguous outer declaration", diagnostics)));
+                continue;
+            }
+
+            var match = owners.Single();
+            var evidence = new DependencyClassificationEvidence("Asset", match.Asset);
+            var importReason = authoritative
+                ? Create(DependencyClassificationReasonCode.OuterBuildImportObserved,
+                    DependencyClassificationReasonKind.Supporting,
+                    "MSBuild imported the package asset during evaluation of the outer build.",
+                    [evidence, new DependencyClassificationEvidence("Dependency", match.Id)])
+                : Create(DependencyClassificationReasonCode.IncompleteAnalysis,
+                    DependencyClassificationReasonKind.Blocking,
+                    "Incomplete framework analysis prevents attribution of the outer build import.", [evidence]);
+            Add(id, new(candidates.Single().Identity, importReason));
+        }
+
+        return result;
+
+        void Add(string id, OuterImport import)
+        {
+            if (!result.TryGetValue(id, out var imports))
+            {
+                result.Add(id, imports = []);
+            }
+            imports.Add(import);
+        }
+    }
+
+    private static DependencyClassificationReason Unresolved(
+        string asset, string detail, List<AnalysisDiagnostic> diagnostics)
+    {
+        string message = $"Cannot attribute outer build import '{asset}': {detail}.";
+        diagnostics.Add(new AnalysisDiagnostic("DependencyUsage", "DTU2015", AnalysisDiagnosticSeverity.Warning, message));
+        return Create(DependencyClassificationReasonCode.OuterBuildImportUnresolved,
+            DependencyClassificationReasonKind.Blocking, message,
+            [new DependencyClassificationEvidence("Diagnostic", "DTU2015")]);
     }
 
     private static void AddAbsentContexts(

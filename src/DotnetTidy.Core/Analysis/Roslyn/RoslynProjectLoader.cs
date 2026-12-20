@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Evaluation;
+using DotnetTidy.Core.IO;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
 
@@ -20,9 +21,11 @@ internal static class RoslynProjectLoader
         {
             Dictionary<string, string> globalProperties = new()
             {
-                ["TargetFramework"] = framework.TargetFramework,
                 ["Configuration"] = framework.Configuration,
-                ["Platform"] = framework.Platform
+                ["Platform"] = framework.Platform,
+                // ResolvePackageAssets replays restore diagnostics as opaque
+                // workspace failures. Read their structured source separately.
+                ["EmitAssetsLogMessages"] = "false"
             };
 
             if (framework.RuntimeIdentifier is not null)
@@ -35,11 +38,14 @@ internal static class RoslynProjectLoader
             workspace.RegisterWorkspaceFailedHandler(args =>
                 diagnostics.Enqueue(ConvertDiagnostic(args.Diagnostic)));
 
-            Project project = await workspace.OpenProjectAsync(
+            // A global TargetFramework would also override compatible referenced projects.
+            Project opened = await workspace.OpenProjectAsync(
                 projectPath,
                 progress: null,
                 ct).ConfigureAwait(false);
 
+            ct.ThrowIfCancellationRequested();
+            Project project = SelectProject(opened.Solution, projectPath, framework);
             return new RoslynProjectLoadResult(
                 workspace,
                 project,
@@ -64,6 +70,55 @@ internal static class RoslynProjectLoader
                 project: null,
                 diagnostics);
         }
+    }
+
+    private static Project SelectProject(
+        Solution solution,
+        string projectPath,
+        EvaluatedTargetFramework framework)
+    {
+        // Match the evaluated output even when generated analyzer configuration is disabled.
+        // The output need not exist on disk after restore.
+        string fullPath = Path.GetFullPath(projectPath);
+        if (string.IsNullOrWhiteSpace(framework.TargetPath))
+        {
+            throw new InvalidOperationException(
+                $"MSBuild did not provide TargetPath for '{fullPath}' targeting '{framework.TargetFramework}'.");
+        }
+
+        Project? match = null;
+        foreach (Project candidate in solution.Projects)
+        {
+            if (!PathUtilities.Comparer.Equals(candidate.FilePath, fullPath) ||
+                !PathUtilities.Comparer.Equals(candidate.OutputFilePath, framework.TargetPath))
+            {
+                continue;
+            }
+
+            if (match is not null)
+            {
+                throw new InvalidOperationException(
+                    $"Multiple Roslyn projects for '{fullPath}' share the output '{framework.TargetPath}' for '{framework.TargetFramework}'.");
+            }
+
+            match = candidate;
+        }
+
+        if (match is null)
+        {
+            throw new InvalidOperationException(
+                $"No Roslyn project matched '{fullPath}' for '{framework.TargetFramework}' at output '{framework.TargetPath}'.");
+        }
+
+        if (match.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions.TryGetValue(
+                "build_property.TargetFramework", out string? targetFramework) &&
+            !string.Equals(targetFramework, framework.TargetFramework, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Roslyn reported '{targetFramework}' for '{fullPath}' instead of the requested '{framework.TargetFramework}'.");
+        }
+
+        return match;
     }
 
     private static AnalysisDiagnostic ConvertDiagnostic(

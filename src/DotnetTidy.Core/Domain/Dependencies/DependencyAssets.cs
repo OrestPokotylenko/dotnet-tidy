@@ -9,7 +9,10 @@ internal sealed record DependencyAssets(
     IReadOnlyList<string> BuildMultiTargeting,
     IReadOnlyList<string> Analyzers,
     IReadOnlyList<string> ContentFiles,
-    IReadOnlyList<string> RuntimeTargets,
+    IReadOnlyList<RuntimeTargetAsset> RuntimeTargets,
     IReadOnlyList<string> Resources,
     IReadOnlyList<string> Tools,
-    bool HasLibraryInventory);
+    bool HasLibraryInventory,
+    IReadOnlyList<string>? SyntheticRuntimeAssets = null);
+
+internal sealed record RuntimeTargetAsset(string Path, string Rid, string AssetType);

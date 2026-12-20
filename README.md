@@ -78,8 +78,9 @@ dependency removal and diff generation are not yet supported.
 
 ## Classifications
 
-- `Used`: positive evidence associates the dependency with compile-time usage,
-  or it is the only known direct path to a used transitive dependency.
+- `Used`: positive evidence shows compile-time usage, an evaluated MSBuild
+  import, or source generator discovery for the project language. A declaration
+  can also be the only known direct path to a used transitive dependency.
 - `PossiblyUnused`: authoritative compile-time analysis found no usage, but
   static evidence does not establish removal safety. This is a warning.
 - `Unknown`: the dependency cannot be classified reliably. An individual
@@ -91,6 +92,31 @@ dependency removal and diff generation are not yet supported.
 `PossiblyUnused` must not be interpreted as permission to remove a dependency.
 Runtime loading, reflection, dependency injection, analyzers, source generators,
 native assets and MSBuild behavior may not be visible to compile-time analysis.
+
+Verbose output distinguishes selected runtime and native assets from portable
+RID candidates. For a concrete RID, DotnetTidy uses NuGet's restored selection,
+including any fallback. Simple `NativeLibrary.Load` and `TryLoad` requests use
+exact filenames. P/Invoke and assembly-aware overloads also consider naming
+variations for Windows, Linux and macOS using the target or candidate RID.
+Unknown platforms use exact filenames. A match requires a unique package owner.
+The report also identifies direct paths to matching transitive packages.
+These matches cannot establish execution, runtime resolution or the necessity
+of a direct declaration. DotnetTidy does not invoke load requests.
+Computed names, constrained assembly identities and ambiguous package ownership
+remain unresolved (`DTU2013`, `DTU2016` and `DTU2017`, respectively).
+
+Verbose output distinguishes analyzer file inventory, registered references and
+source generator discovery. Registration alone can include supporting libraries.
+DotnetTidy does not instantiate diagnostic analyzers to confirm their role.
+An import confirms evaluation, and generator discovery confirms availability.
+Neither proves execution or the necessity of a direct package declaration.
+
+For multi-targeted projects, an outer-build import is reported once on the
+direct declaration or the only direct dependency that supplies the imported
+package. This requires complete analysis and consistent ownership across
+applicable contexts. Ambiguous ownership is reported as `DTU2015`. Individual
+framework results describe only their own evaluations. IDE-only tooling and
+test runner discovery can remain invisible to this analysis.
 
 ## Check mode and exit codes
 
@@ -140,6 +166,28 @@ passes even when it reports `PossiblyUnused` warnings.
   by verbose output. Negative usage evidence is not trusted from an incomplete
   compilation.
 - **Multiple targets found:** use `--project` or `--solution` explicitly.
+
+### Windows PATH growth after integration tests
+
+Older integration tests gave each workspace a fresh `DOTNET_CLI_HOME`. During
+first use, the .NET SDK could append that workspace's tools directory to the
+persistent user PATH. Deleting the workspace left the entry behind. The test
+launcher now sets `DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false` for every child.
+The published tool does not create these test workspaces. See [#56](https://github.com/OrestPokotylenko/dotnet-tidy/issues/56).
+
+If you ran affected tests, stop them and back up your original **user** PATH
+before editing it. In Windows **Environment Variables**, review **User variables**
+→ **Path**. Remove only confirmed obsolete entries matching this entire pattern
+under your temporary directory, where the ID is exactly 32 hexadecimal digits.
+
+```text
+%TEMP%\DotnetTidy.IntegrationTests\<id>\dotnet-home\.dotnet\tools
+```
+
+The temporary directory may appear as an absolute path. Preserve all unrelated
+entries, their order, and `%USERPROFILE%\.dotnet\tools`. Leave the system PATH
+untouched. Avoid bulk replacements or copying the combined process PATH into
+the user PATH. Sign out and back in to refresh inherited values.
 
 ## Development
 
