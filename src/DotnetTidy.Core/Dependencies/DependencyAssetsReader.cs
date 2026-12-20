@@ -38,14 +38,13 @@ internal static class DependencyAssetsReader
 
             Analyzers: GetAnalyzers(library),
             ContentFiles: GetPaths(targetLibrary.ContentFiles),
-            RuntimeTargets: GetPaths(targetLibrary.RuntimeTargets),
+            RuntimeTargets: [.. targetLibrary.RuntimeTargets
+                .Where(item => IsActualAsset(item.Path))
+                .Select(item => new RuntimeTargetAsset(item.Path, item.Runtime, item.AssetType))],
             Resources: GetPaths(targetLibrary.ResourceAssemblies),
             Tools: GetPaths(targetLibrary.ToolsAssemblies),
 
             HasLibraryInventory: library is not null,
-            NativeRuntimeTargets: GetRuntimeTargetPaths(
-                targetLibrary.RuntimeTargets,
-                "native"),
             SyntheticRuntimeAssets: syntheticRuntimeAssets);
     }
 
@@ -71,19 +70,6 @@ internal static class DependencyAssetsReader
             path.EndsWith(
                 ".dll",
                 StringComparison.OrdinalIgnoreCase))];
-    }
-
-    private static string[] GetRuntimeTargetPaths(
-        IEnumerable<LockFileRuntimeTarget> items,
-        string assetType)
-    {
-        return [.. items
-            .Where(item => string.Equals(
-                item.AssetType,
-                assetType,
-                StringComparison.OrdinalIgnoreCase))
-            .Select(item => item.Path)
-            .Where(IsActualAsset)];
     }
 
     private static bool IsActualAsset(string path)

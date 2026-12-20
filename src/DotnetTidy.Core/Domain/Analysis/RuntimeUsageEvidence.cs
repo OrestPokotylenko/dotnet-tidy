@@ -4,11 +4,20 @@ internal enum RuntimeUsageKind
 {
     PInvoke,
     NativeLibraryLoad,
-    AssemblyLoad
+    AssemblyAwareNativeLibraryLoad,
+    AssemblyLoad,
+    AssemblyPath
 }
 
 internal sealed record RuntimeUsageEvidence(
     RuntimeUsageKind Kind,
     string? Name,
     string? SourcePath,
-    string Detail);
+    string Detail,
+    RuntimeAssetMatch? Match = null);
+
+internal sealed record RuntimeAssetMatch(
+    string Path,
+    string AssetType,
+    string? RuntimeIdentifier,
+    bool IsCandidate);

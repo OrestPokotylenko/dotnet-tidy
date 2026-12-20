@@ -39,5 +39,6 @@ internal enum DependencyClassificationReasonCode
     SourceGeneratorDiscovered,
     OuterBuildImportObserved,
     OuterBuildImportUnresolved,
-    RuntimeUsageObserved
+    RuntimeLoadRequestMatched,
+    TransitiveRuntimeLoadRequestMatched
 }

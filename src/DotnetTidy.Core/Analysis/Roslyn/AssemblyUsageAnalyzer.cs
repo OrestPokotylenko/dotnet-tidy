@@ -347,8 +347,8 @@ internal static class AssemblyUsageAnalyzer
                 "DTU2013",
                 AnalysisDiagnosticSeverity.Warning,
                 item.Detail,
-                framework.TargetFramework,
-                framework.RuntimeIdentifier)));
+                TargetFramework: framework.TargetFramework,
+                RuntimeIdentifier: framework.RuntimeIdentifier)));
 
         return CreateResult(
             framework,

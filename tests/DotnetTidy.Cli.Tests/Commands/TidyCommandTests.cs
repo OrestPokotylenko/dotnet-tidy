@@ -306,6 +306,76 @@ public sealed class TidyCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task InvokeAsync_RuntimeWarningsRetainOnlyAffectedContexts()
+    {
+        var analysis = CreateResult(AnalysisCompletion.Complete, DependencyClassification.PossiblyUnused);
+        var project = Assert.Single(analysis.Projects);
+        var warning = new AnalysisDiagnostic("RuntimeUsage", "DTU2017", AnalysisDiagnosticSeverity.Warning,
+            "Ambiguous owners for probe.", TargetFramework: "net10.0", RuntimeIdentifier: "win-x64");
+        project = project with { Diagnostics = [warning, warning with { TargetFramework = "net9.0" }] };
+        analysis = analysis with { Projects = [project] };
+        var normal = await InvokeAsync(analysis);
+        var verbose = await InvokeAsync(analysis, "--verbose");
+        Assert.DoesNotContain("Contexts:", normal.Output);
+        Assert.Contains("Affects 1 project", verbose.Output);
+        Assert.Contains("(net10.0/win-x64)", verbose.Output);
+        Assert.Contains("(net9.0/win-x64)", verbose.Output);
+        Assert.DoesNotContain("linux-x64", verbose.Output);
+        Assert.Equal(1, verbose.Output.Split("DTU2017", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_RuntimeDiagnosticsAndEvidenceEscapeControls()
+    {
+        const string Literal = "C:\\项目\\Probe, Version=1.0.0.0\n\r\u001b\u0007\u0085\u2028\u2029";
+        const string Escaped = @"C:\项目\Probe, Version=1.0.0.0\u000A\u000D\u001B\u0007\u0085\u2028\u2029";
+        var analysis = CreateResult(AnalysisCompletion.Complete, DependencyClassification.PossiblyUnused);
+        var project = Assert.Single(analysis.Projects);
+        var declaration = Assert.Single(project.Classification!.Declarations);
+        declaration = declaration with
+        {
+            Reasons = [new(DependencyClassificationReasonCode.RuntimeLoadRequestMatched,
+                DependencyClassificationReasonKind.Supporting, "Request " + Literal, [])]
+        };
+        project = project with
+        {
+            Classification = project.Classification with
+            {
+                Declarations = [declaration]
+            },
+            Diagnostics = [new("RuntimeUsage", "DTU2016", AnalysisDiagnosticSeverity.Warning, "Identity " + Literal)]
+        };
+        analysis = analysis with { Projects = [project] };
+        Assert.Contains("Identity " + Escaped, (await InvokeAsync(analysis)).Output);
+        var verbose = await InvokeAsync(analysis, "--verbose");
+        Assert.Contains("Identity " + Escaped, verbose.Output);
+        Assert.Contains("Request " + Escaped, verbose.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_RuntimeMatchSummarizesUncertaintyAndDeduplicatesVerboseCandidates()
+    {
+        var analysis = CreateResult(AnalysisCompletion.Complete, DependencyClassification.PossiblyUnused);
+        var project = Assert.Single(analysis.Projects);
+        var declaration = Assert.Single(project.Classification!.Declarations);
+        var reason = new DependencyClassificationReason(
+            DependencyClassificationReasonCode.RuntimeLoadRequestMatched,
+            DependencyClassificationReasonKind.Supporting,
+            "Filename match only. Runtime resolution is unverified.",
+            [new("Unselected native candidate for linux-x64", "runtimes/linux-x64/native/libprobe.so")]);
+        declaration = declaration with { Reasons = [reason, reason] };
+        project = project with { Classification = project.Classification with { Declarations = [declaration] } };
+        analysis = analysis with { Projects = [project] };
+
+        var normal = await InvokeAsync(analysis);
+        var verbose = await InvokeAsync(analysis, "--verbose");
+        Assert.Contains("Runtime resolution is unverified", normal.Output);
+        Assert.DoesNotContain("libprobe.so", normal.Output);
+        Assert.Contains("RuntimeLoadRequestMatched", verbose.Output);
+        Assert.Contains("Unselected native candidate for linux-x64 evidence (1)", verbose.Output);
+    }
+
+    [Fact]
     public async Task InvokeAsync_VerboseOutputLabelsSyntheticProjectReferenceAssets()
     {
         string path = Path.Combine(_workingDirectory, "App.csproj");

@@ -49,19 +49,20 @@ internal static class DependencyUsageAggregator
         AnalysisStatus status = conflicts.Count == 0 ? assemblyUsage.Status :
             CombineStatus(assemblyUsage.Status, AnalysisStatus.Incomplete);
 
+        List<AnalysisDiagnostic> runtimeDiagnostics = [];
+        var runtime = RuntimeAssetMatcher.Find(graph, assemblyUsage.RuntimeUsage ?? [], runtimeDiagnostics, ct);
         foreach (DependencyNode dependency in graph.Nodes.Values
                      .OrderBy(node => node.Id, StringComparer.OrdinalIgnoreCase))
         {
             ct.ThrowIfCancellationRequested();
-            dependencies.Add(AggregateDependency(
+            var ordinary = AggregateDependency(
                 dependency,
                 graph.PackageFolders,
                 status,
                 mappings.Assemblies,
                 [.. participation[dependency.Id].Distinct().OrderBy(item => item.Kind)
-                    .ThenBy(item => item.AssetPath, StringComparer.Ordinal)],
-                assemblyUsage.RuntimeUsage ?? [],
-                graph.Nodes.Values));
+                    .ThenBy(item => item.AssetPath, StringComparer.Ordinal)]);
+            dependencies.Add(ordinary with { RuntimeUsage = [.. runtime[dependency.Id]] });
         }
 
         AddDeclarationOnlyProjectReferences(
@@ -82,6 +83,7 @@ internal static class DependencyUsageAggregator
             OrderDiagnostics([
                 .. assemblyUsage.Diagnostics,
                 .. conflicts,
+                .. runtimeDiagnostics,
                 .. mappings.Diagnostics
             ]));
     }
@@ -107,9 +109,7 @@ internal static class DependencyUsageAggregator
         IReadOnlyList<string> packageFolders,
         AnalysisStatus analysisStatus,
         IReadOnlyList<AssemblyDependencyMapping> mappings,
-        DependencyParticipationEvidence[] participationEvidence,
-        IReadOnlyList<RuntimeUsageEvidence> runtimeUsage,
-        IEnumerable<DependencyNode> allDependencies)
+        DependencyParticipationEvidence[] participationEvidence)
     {
         AssemblyDependencyMapping[] associatedMappings = [.. mappings.Where(
             mapping => mapping.Candidates.Any(candidate =>
@@ -127,25 +127,7 @@ internal static class DependencyUsageAggregator
                 associatedMappings,
                 "DTU2001",
                 "Roslyn analysis was not complete and authoritative.",
-                participationEvidence,
-                []);
-        }
-
-        RuntimeUsageEvidence[] runtimeEvidence = GetRuntimeUsageEvidence(
-            dependency,
-            runtimeUsage,
-            allDependencies);
-
-        if (runtimeEvidence.Length > 0)
-        {
-            return CreateUsage(
-                dependency,
-                DependencyUsageStatus.NotUsed,
-                associatedMappings,
-                "DTU2012",
-                "A literal runtime or native load name matched an applicable dependency asset, but static analysis cannot prove that the runtime will resolve or require this package asset.",
-                participationEvidence,
-                runtimeEvidence);
+                participationEvidence);
         }
 
         if (participationEvidence.Any(item => item.IsPositive))
@@ -156,8 +138,7 @@ internal static class DependencyUsageAggregator
                 associatedMappings,
                 "DTU2011",
                 "The dependency participates in the evaluated build or compilation outside ordinary source assembly usage.",
-                participationEvidence,
-                []);
+                participationEvidence);
         }
 
         bool hasReliableUsedAssembly = associatedMappings.Any(mapping =>
@@ -381,8 +362,7 @@ internal static class DependencyUsageAggregator
         IReadOnlyList<AssemblyDependencyMapping> mappings,
         string diagnosticId,
         string message,
-        IReadOnlyList<DependencyParticipationEvidence>? participationEvidence = null,
-        IReadOnlyList<RuntimeUsageEvidence>? runtimeUsage = null)
+        IReadOnlyList<DependencyParticipationEvidence>? participationEvidence = null)
     {
         return new DependencyUsage(
             dependency.Id,
@@ -404,52 +384,7 @@ internal static class DependencyUsageAggregator
                     message)
             ],
             participationEvidence ?? [],
-            runtimeUsage ?? []);
-    }
-
-    private static RuntimeUsageEvidence[] GetRuntimeUsageEvidence(
-        DependencyNode dependency,
-        IReadOnlyList<RuntimeUsageEvidence> runtimeUsage,
-        IEnumerable<DependencyNode> allDependencies)
-    {
-        if (dependency.Type != DependencyType.Package || runtimeUsage.Count == 0)
-        {
-            return [];
-        }
-
-        return [.. runtimeUsage
-            .Where(item => item.Name is not null)
-            .Select(item => (Evidence: item, Owners: FindOwners(item, allDependencies)))
-            .Where(item => item.Owners.Count == 1 &&
-                string.Equals(item.Owners[0], dependency.Id, StringComparison.OrdinalIgnoreCase))
-            .Select(item => item.Evidence)];
-    }
-
-    private static List<string> FindOwners(
-        RuntimeUsageEvidence evidence,
-        IEnumerable<DependencyNode> dependencies)
-    {
-        return [.. dependencies
-            .Where(node => node.Type == DependencyType.Package &&
-                GetAssetNames(node, evidence.Kind).Any(name =>
-                    string.Equals(name, Path.GetFileNameWithoutExtension(evidence.Name), StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, evidence.Name, StringComparison.OrdinalIgnoreCase)))
-            .Select(node => node.Id)
-            .Distinct(StringComparer.OrdinalIgnoreCase)];
-    }
-
-    private static IEnumerable<string> GetAssetNames(
-        DependencyNode dependency,
-        RuntimeUsageKind kind)
-    {
-        IEnumerable<string> assets = kind is RuntimeUsageKind.PInvoke or RuntimeUsageKind.NativeLibraryLoad
-            ? dependency.Assets.Native.Concat(dependency.Assets.NativeRuntimeTargets ?? [])
-            : dependency.Assets.Runtime.Concat(dependency.Assets.RuntimeTargets.Except(
-                dependency.Assets.NativeRuntimeTargets ?? [],
-                StringComparer.OrdinalIgnoreCase));
-
-        return assets.Select(Path.GetFileNameWithoutExtension)
-            .Where(name => !string.IsNullOrWhiteSpace(name))!;
+            []);
     }
 
     private static AnalysisDiagnostic[] OrderDiagnostics(
