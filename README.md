@@ -78,8 +78,9 @@ dependency removal and diff generation are not yet supported.
 
 ## Classifications
 
-- `Used`: positive evidence associates the dependency with compile-time usage,
-  or it is the only known direct path to a used transitive dependency.
+- `Used`: positive evidence shows compile-time usage, an evaluated MSBuild
+  import, or source generator discovery for the project language. A declaration
+  can also be the only known direct path to a used transitive dependency.
 - `PossiblyUnused`: authoritative compile-time analysis found no usage, but
   static evidence does not establish removal safety. This is a warning.
 - `Unknown`: the dependency cannot be classified reliably. An individual
@@ -91,6 +92,19 @@ dependency removal and diff generation are not yet supported.
 `PossiblyUnused` must not be interpreted as permission to remove a dependency.
 Runtime loading, reflection, dependency injection, analyzers, source generators,
 native assets and MSBuild behavior may not be visible to compile-time analysis.
+
+Verbose output distinguishes analyzer file inventory, registered references and
+source generator discovery. Registration alone can include supporting libraries.
+DotnetTidy does not instantiate diagnostic analyzers to confirm their role.
+An import confirms evaluation, and generator discovery confirms availability.
+Neither proves execution or the necessity of a direct package declaration.
+
+For multi-targeted projects, an outer-build import is reported once on the
+direct declaration or the only direct dependency that supplies the imported
+package. This requires complete analysis and consistent ownership across
+applicable contexts. Ambiguous ownership is reported as `DTU2015`. Individual
+framework results describe only their own evaluations. IDE-only tooling and
+test runner discovery can remain invisible to this analysis.
 
 ## Check mode and exit codes
 

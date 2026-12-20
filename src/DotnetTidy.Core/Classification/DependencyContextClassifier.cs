@@ -31,7 +31,11 @@ internal static class DependencyContextClassifier
         HashSet<string> positivelyUsedNodes = graph.Nodes.Values
             .Where(node => DependencyClassificationMatcher.HasReliableOwnUsage(
                 node,
-                usageByNode))
+                usageByNode) ||
+                (usage.Status == AnalysisStatus.Success &&
+                 DependencyClassificationMatcher.GetUsage(node, usageByNode)?.HasReliableParticipation == true &&
+                 (!declarationsByNode.TryGetValue(node.Id, out var matches) ||
+                  (matches.Count == 1 && matches[0].Identity.IsReliable))))
             .Select(node => node.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         IReadOnlyDictionary<string, string> usedDescendantWitnesses =
@@ -59,6 +63,7 @@ internal static class DependencyContextClassifier
                     node,
                     declaration: null,
                     isDeclarationAmbiguous: false,
+                    usage.Status,
                     usageByNode,
                     exclusiveUsedTargetsByRoot,
                     usedDescendantWitnesses,
@@ -78,6 +83,7 @@ internal static class DependencyContextClassifier
                     node,
                     declaration,
                     ambiguous,
+                    usage.Status,
                     usageByNode,
                     exclusiveUsedTargetsByRoot,
                     usedDescendantWitnesses,
@@ -138,6 +144,7 @@ internal static class DependencyContextClassifier
         DependencyNode node,
         DependencyDeclaration? declaration,
         bool isDeclarationAmbiguous,
+        AnalysisStatus frameworkStatus,
         IReadOnlyDictionary<string, DependencyUsage[]> usageByNode,
         Dictionary<string, List<string>> exclusiveUsedTargetsByRoot,
         IReadOnlyDictionary<string, string> usedDescendantWitnesses,
@@ -186,6 +193,11 @@ internal static class DependencyContextClassifier
                 reasons);
         }
 
+        if (usage is not null)
+        {
+            AddParticipationEvidence(usage, reasons);
+        }
+
         if (DependencyClassificationMatcher.HasReliableOwnUsage(
                 node,
                 usageByNode))
@@ -200,11 +212,8 @@ internal static class DependencyContextClassifier
                 reasons);
         }
 
-        if (usage is not null &&
-            usage.Status != DependencyUsageStatus.Unknown &&
-            usage.ParticipationEvidence is { Count: > 0 })
+        if (frameworkStatus == AnalysisStatus.Success && usage?.HasReliableParticipation == true)
         {
-            AddParticipationEvidence(usage, reasons);
             return CreateResult(
                 context,
                 node,
@@ -260,7 +269,8 @@ internal static class DependencyContextClassifier
                 reasons);
         }
 
-        if (usage.Status == DependencyUsageStatus.Unknown)
+        if (usage.Status == DependencyUsageStatus.Unknown ||
+            (frameworkStatus != AnalysisStatus.Success && usage.HasReliableParticipation))
         {
             reasons.Add(Create(
                 DependencyClassificationReasonCode.IncompleteAnalysis,

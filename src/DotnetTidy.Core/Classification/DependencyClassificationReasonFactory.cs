@@ -119,14 +119,18 @@ internal static class DependencyClassificationReasonFactory
                 DependencyParticipationKind.MsBuildImport =>
                     DependencyClassificationReasonCode.MsBuildParticipationObserved,
                 DependencyParticipationKind.AnalyzerReference =>
-                    DependencyClassificationReasonCode.AnalyzerParticipationObserved,
+                    DependencyClassificationReasonCode.AnalyzerReferenceRegistered,
+                DependencyParticipationKind.SourceGenerator =>
+                    DependencyClassificationReasonCode.SourceGeneratorDiscovered,
                 _ => throw new InvalidOperationException(
                     $"Unsupported participation kind '{evidence.Kind}'.")
             };
 
             reasons.Add(Create(
                 code,
-                DependencyClassificationReasonKind.Supporting,
+                evidence.IsPositive
+                    ? DependencyClassificationReasonKind.Supporting
+                    : DependencyClassificationReasonKind.Informational,
                 evidence.Detail,
                 [new DependencyClassificationEvidence(
                     "Asset",

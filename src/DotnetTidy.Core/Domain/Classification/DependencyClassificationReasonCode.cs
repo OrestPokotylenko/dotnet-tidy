@@ -35,6 +35,9 @@ internal enum DependencyClassificationReasonCode
     ExplicitlyIgnored,
     NoStaticSafeRemovalPolicy,
     MsBuildParticipationObserved,
-    AnalyzerParticipationObserved,
+    AnalyzerReferenceRegistered,
+    SourceGeneratorDiscovered,
+    OuterBuildImportObserved,
+    OuterBuildImportUnresolved,
     RuntimeUsageObserved
 }

@@ -1,8 +1,11 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Evaluation;
 using DotnetTidy.Core.Evaluation;
+using DotnetTidy.Core.IO;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace DotnetTidy.Core.Analysis.Roslyn;
 
@@ -58,11 +61,45 @@ internal static class AssemblyUsageAnalyzer
         }
 
         Compilation? compilation;
+        AnalyzerFileReference[] references = [.. loadedProject.AnalyzerReferences
+            .OfType<AnalyzerFileReference>()];
+        ConcurrentQueue<AnalysisDiagnostic> failures = new();
+        HashSet<string> generators = new(PathUtilities.Comparer);
+
+        void OnLoadFailure(object? sender, AnalyzerLoadFailureEventArgs args)
+        {
+            // A registered support library need not expose any extensions.
+            if (args.ErrorCode != AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers)
+            {
+                failures.Enqueue(new AnalysisDiagnostic(
+                    "Roslyn", "DTU2014", AnalysisDiagnosticSeverity.Warning,
+                    $"Analyzer discovery failed for '{(sender as AnalyzerReference)?.FullPath}': {args.Message}"));
+            }
+        }
+
+        foreach (AnalyzerFileReference reference in references)
+        {
+            reference.AnalyzerLoadFailed += OnLoadFailure;
+        }
 
         try
         {
             compilation = await loadedProject.GetCompilationAsync(
                 ct).ConfigureAwait(false);
+
+            // The workspace already requested generators for this language to build
+            // the compilation. GetAnalyzers would additionally instantiate analyzers.
+            if (compilation is not null)
+            {
+                foreach (AnalyzerFileReference reference in references)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!reference.GetGenerators(loadedProject.Language).IsEmpty)
+                    {
+                        generators.Add(Path.GetFullPath(reference.FullPath));
+                    }
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -79,6 +116,13 @@ internal static class AssemblyUsageAnalyzer
                 assemblies: [],
                 diagnostics,
                 GetAnalyzerPaths(loadedProject));
+        }
+        finally
+        {
+            foreach (AnalyzerFileReference reference in references)
+            {
+                reference.AnalyzerLoadFailed -= OnLoadFailure;
+            }
         }
 
         if (compilation is null)
@@ -104,13 +148,14 @@ internal static class AssemblyUsageAnalyzer
 
         try
         {
-            return await AnalyzeCompilationAsync(
+            FrameworkUsageAnalysis result = await AnalyzeCompilationAsync(
                 framework,
                 loadResult,
                 loadedProject,
                 compilation,
-                assetsDiagnostics,
+                [.. assetsDiagnostics, .. failures.Distinct().OrderBy(item => item.Message, StringComparer.Ordinal)],
                 ct).ConfigureAwait(false);
+            return result with { SourceGeneratorPaths = generators };
         }
         catch (OperationCanceledException)
         {
@@ -249,6 +294,7 @@ internal static class AssemblyUsageAnalyzer
             (diagnostic.Source is "NuGetAudit" or "NuGetAuditAvailability") &&
                 diagnostic.Severity == AnalysisDiagnosticSeverity.Error);
         bool isAuthoritative =
+            !diagnostics.Any(diagnostic => diagnostic.Id == "DTU2014") &&
             !hasCompilationErrors &&
             !hasWorkspaceDiagnostics &&
             !hasUnreliableAssetsDiagnostics &&
@@ -427,7 +473,7 @@ internal static class AssemblyUsageAnalyzer
             .Select(reference => reference.FullPath)
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Select(path => Path.GetFullPath(path!))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(PathUtilities.Comparer)
             .OrderBy(path => path, StringComparer.Ordinal)];
     }
 
