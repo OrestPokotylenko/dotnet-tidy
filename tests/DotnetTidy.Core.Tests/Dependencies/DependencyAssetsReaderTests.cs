@@ -45,7 +45,9 @@ public sealed class DependencyAssetsReaderTests
                 new LockFileRuntimeTarget(
                     "runtimes/win-x64/lib/net10.0/Example.dll",
                     "win-x64",
-                    "runtime")
+                    "runtime"),
+                new LockFileRuntimeTarget("runtimes/linux-x64/native/libexample.so", "linux-x64", "native"),
+                new LockFileRuntimeTarget("runtimes/linux-x64/native/_._", "linux-x64", "native")
             ],
             ResourceAssemblies =
             [
@@ -91,7 +93,10 @@ public sealed class DependencyAssetsReaderTests
             ],
             assets.Analyzers);
         Assert.Single(assets.ContentFiles);
-        Assert.Single(assets.RuntimeTargets);
+        Assert.Equal([
+            new RuntimeTargetAsset("runtimes/win-x64/lib/net10.0/Example.dll", "win-x64", "runtime"),
+            new RuntimeTargetAsset("runtimes/linux-x64/native/libexample.so", "linux-x64", "native")
+        ], assets.RuntimeTargets);
         Assert.Single(assets.Resources);
         Assert.Single(assets.Tools);
         Assert.True(assets.HasLibraryInventory);

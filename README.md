@@ -93,6 +93,18 @@ dependency removal and diff generation are not yet supported.
 Runtime loading, reflection, dependency injection, analyzers, source generators,
 native assets and MSBuild behavior may not be visible to compile-time analysis.
 
+Verbose output distinguishes selected runtime and native assets from portable
+RID candidates. For a concrete RID, DotnetTidy uses NuGet's restored selection,
+including any fallback. Simple `NativeLibrary.Load` and `TryLoad` requests use
+exact filenames. P/Invoke and assembly-aware overloads also consider naming
+variations for Windows, Linux and macOS using the target or candidate RID.
+Unknown platforms use exact filenames. A match requires a unique package owner.
+The report also identifies direct paths to matching transitive packages.
+These matches cannot establish execution, runtime resolution or the necessity
+of a direct declaration. DotnetTidy does not invoke load requests.
+Computed names, constrained assembly identities and ambiguous package ownership
+remain unresolved (`DTU2013`, `DTU2016` and `DTU2017`, respectively).
+
 Verbose output distinguishes analyzer file inventory, registered references and
 source generator discovery. Registration alone can include supporting libraries.
 DotnetTidy does not instantiate diagnostic analyzers to confirm their role.

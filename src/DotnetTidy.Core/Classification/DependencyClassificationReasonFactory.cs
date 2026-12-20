@@ -140,17 +140,30 @@ internal static class DependencyClassificationReasonFactory
 
     public static void AddRuntimeUsageEvidence(
         IEnumerable<RuntimeUsageEvidence> evidence,
-        List<DependencyClassificationReason> reasons)
+        List<DependencyClassificationReason> reasons,
+        string targetFramework,
+        string? descendant = null,
+        bool exclusive = false)
     {
         foreach (RuntimeUsageEvidence item in evidence)
         {
+            if (item.Match is not { } match)
+            {
+                continue;
+            }
+
+            string path = descendant is null ? string.Empty : exclusive
+                ? $"Only known direct path to '{descendant}'. "
+                : $"Alternative direct paths to '{descendant}' exist. ";
+            string selection = match.IsCandidate
+                ? $"Unselected {match.AssetType} candidate for {match.RuntimeIdentifier}"
+                : $"Selected {match.AssetType} asset ({match.RuntimeIdentifier ?? "portable"})";
             reasons.Add(Create(
-                DependencyClassificationReasonCode.RuntimeUsageObserved,
+                descendant is null ? DependencyClassificationReasonCode.RuntimeLoadRequestMatched
+                    : DependencyClassificationReasonCode.TransitiveRuntimeLoadRequestMatched,
                 DependencyClassificationReasonKind.Supporting,
-                item.Detail,
-                [new DependencyClassificationEvidence(
-                    "Source",
-                    item.SourcePath ?? "<unknown>") ]));
+                $"{path}{item.Detail} Filename match only. Runtime resolution is unverified.",
+                [new("Source", item.SourcePath ?? "<unknown>"), new($"{selection} in {targetFramework}", match.Path)]));
         }
     }
 
@@ -160,7 +173,8 @@ internal static class DependencyClassificationReasonFactory
     {
         AddRuntimeAssetReasons(assets, reasons);
         AddAssetReason(assets.Native, DependencyClassificationReasonCode.NativeAssetsPresent, "native", reasons);
-        AddAssetReason(assets.RuntimeTargets, DependencyClassificationReasonCode.RuntimeTargetsPresent, "runtime target", reasons);
+        AddAssetReason([.. assets.RuntimeTargets.Select(target => target.Path)],
+            DependencyClassificationReasonCode.RuntimeTargetsPresent, "RID-specific candidate", reasons);
         AddAssetReason(assets.Build, DependencyClassificationReasonCode.BuildAssetsPresent, "build", reasons);
         AddAssetReason(assets.BuildTransitive, DependencyClassificationReasonCode.BuildTransitiveAssetsPresent, "build-transitive", reasons);
         AddAssetReason(assets.BuildMultiTargeting, DependencyClassificationReasonCode.BuildMultiTargetingAssetsPresent, "build-multitargeting", reasons);

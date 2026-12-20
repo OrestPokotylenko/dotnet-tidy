@@ -198,11 +198,17 @@ internal static class AnalysisReporter
                 }
 
                 if (declaration.Reasons.Any(item => item.Code is
+                    DependencyClassificationReasonCode.RuntimeLoadRequestMatched or
+                    DependencyClassificationReasonCode.TransitiveRuntimeLoadRequestMatched))
+                {
+                    WriteIndented(console, 8, "[grey]A load request matches a direct or transitive asset by name. Runtime resolution is unverified.[/]");
+                }
+                else if (declaration.Reasons.Any(item => item.Code is
                     DependencyClassificationReasonCode.RuntimeAssetsPresent or
                     DependencyClassificationReasonCode.NativeAssetsPresent or
                     DependencyClassificationReasonCode.RuntimeTargetsPresent))
                 {
-                    WriteIndented(console, 8, "[grey]Runtime or native assets are applicable evidence, not proof of runtime usage; reflection, configuration, convention-based loading, and deployment behavior may be incomplete.[/]");
+                    WriteIndented(console, 8, "[grey]Runtime assets or RID candidates are available. Reflection, configuration and deployment may affect usage.[/]");
                 }
             }
         }
@@ -250,9 +256,11 @@ internal static class AnalysisReporter
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(name => name, StringComparer.Ordinal)];
             int occurrenceCount = group.Count();
+            string message = group.Key.Source == "RuntimeUsage"
+                ? EscapeRuntimeControls(group.Key.Message) : group.Key.Message;
             WriteIndented(console, 2, $"[{color}]{label}[/] " +
                 (group.Key.Id is null ? "" : $"{Markup.Escape(group.Key.Id)}: ") +
-                location + Markup.Escape(group.Key.Message));
+                location + Markup.Escape(message));
             if (compilerWarning)
             {
                 string compilerWarningCount = $"{occurrenceCount} {(occurrenceCount == 1 ? "occurrence" : "occurrences")} across " +
@@ -284,14 +292,14 @@ internal static class AnalysisReporter
             WriteIndented(console, 4, verbose
                 ? $"[grey]{Markup.Escape(count)}: {Markup.Escape(string.Join(", ", affected))}[/]"
                 : $"[grey]{Markup.Escape(count)}.[/]");
-            if (verbose && group.Key.Source is "NuGetAudit" or "NuGetAuditAvailability" or "NuGetAssets")
+            if (verbose && group.Key.Source is "NuGetAudit" or "NuGetAuditAvailability" or "NuGetAssets" or "RuntimeUsage")
             {
                 string[] contexts = [.. group
-                    .Select(item => item.Diagnostic)
-                    .Where(diagnostic => diagnostic.TargetFramework is not null &&
-                        diagnostic.ProjectPath is not null && names.ContainsKey(diagnostic.ProjectPath))
-                    .Select(diagnostic => $"{names[diagnostic.ProjectPath!]} ({diagnostic.TargetFramework}" +
-                        (diagnostic.RuntimeIdentifier is null ? "" : $"/{diagnostic.RuntimeIdentifier}") + ")")
+                    .Where(item => item.Diagnostic.TargetFramework is not null)
+                    .Select(item => (Project: item.Diagnostic.ProjectPath ?? item.Project.ProjectPath, item.Diagnostic))
+                    .Where(item => names.ContainsKey(item.Project))
+                    .Select(item => $"{names[item.Project]} ({item.Diagnostic.TargetFramework}" +
+                        (item.Diagnostic.RuntimeIdentifier is null ? "" : $"/{item.Diagnostic.RuntimeIdentifier}") + ")")
                     .Distinct(StringComparer.Ordinal)
                     .OrderBy(context => context, StringComparer.Ordinal)];
                 if (contexts.Length > 0)
@@ -300,6 +308,26 @@ internal static class AnalysisReporter
                 }
             }
         }
+    }
+
+    private static string EscapeRuntimeControls(string text)
+    {
+        System.Text.StringBuilder? escaped = null;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char value = text[i];
+            if (char.IsControl(value) || value is '\u2028' or '\u2029')
+            {
+                escaped ??= new System.Text.StringBuilder(text.Length).Append(text, 0, i);
+                escaped.Append("\\u").Append(((int)value).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                escaped?.Append(value);
+            }
+        }
+
+        return escaped?.ToString() ?? text;
     }
 
     private static DiagnosticGroupKey CreateDiagnosticGroupKey(AnalysisDiagnostic diagnostic)
@@ -476,7 +504,10 @@ internal static class AnalysisReporter
                      .ThenBy(group => group.Key.Kind))
         {
             var reason = group.Key;
-            WriteIndented(console, 8, $"[grey]{reason.Code} ({reason.Kind}):[/] {Markup.Escape(reason.Message)}");
+            string message = reason.Code is DependencyClassificationReasonCode.RuntimeLoadRequestMatched or
+                DependencyClassificationReasonCode.TransitiveRuntimeLoadRequestMatched
+                ? EscapeRuntimeControls(reason.Message) : reason.Message;
+            WriteIndented(console, 8, $"[grey]{reason.Code} ({reason.Kind}):[/] {Markup.Escape(message)}");
             foreach (IGrouping<string, DependencyClassificationEvidence> evidenceGroup in group
                          .SelectMany(item => item.Evidence)
                          .GroupBy(evidence => evidence.Kind, StringComparer.Ordinal)
