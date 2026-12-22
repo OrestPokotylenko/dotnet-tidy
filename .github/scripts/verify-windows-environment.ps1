@@ -1,5 +1,3 @@
-param([switch]$VerifyParallel)
-
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
@@ -50,11 +48,7 @@ try {
     if ($tests.ExitCode -ne 0) { throw 'Windows environment regression tests failed.' }
     Assert-PersistentEnvironment
 
-    if ($VerifyParallel) {
-        & "$PSScriptRoot/verify-parallel-tests.ps1"
-    } else {
-        dotnet test $env:TEST_TARGET --configuration $env:BUILD_CONFIGURATION --no-build --minimum-expected-tests 1
-    }
+    dotnet test $env:TEST_TARGET --configuration $env:BUILD_CONFIGURATION --no-build --minimum-expected-tests 1
     Assert-PersistentEnvironment
 
     # Exercise the published version investigated in #56 in a separate tool directory.

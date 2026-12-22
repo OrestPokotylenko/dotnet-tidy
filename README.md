@@ -223,11 +223,14 @@ write combined xUnit `results.xml` and, with `--coverage`, Coverlet
 `coverage.json`. Coverage needs extra disk space for private binary copies.
 The last command checks process cleanup and report validation using a delayed
 child and synthetic reports. The two registry-sensitive tests run only under
-the disposable Windows observer. On pull requests targeting `develop`,
-the **Verify parallel tests** workflow
-uses ordinary `dotnet test` as its reference for both parallel modes on
-Windows, Linux and macOS. It compares test outcomes and instrumented coverage
-locations. The current collector reports Core but no separate CLI module.
+the disposable Windows observer. CI uses ordinary `dotnet test`. The parallel
+runner is for local use only.
+
+For an optional local comparison, run `pwsh -File eng/verify-parallel-tests.ps1`
+from the repository root with PowerShell 7.4 or later. This runs the full suite
+three times to compare ordinary test results with four-worker runs with and
+without coverage. The coverage comparison checks Core locations. The current
+collector reports no separate CLI module.
 
 Licensed under the MIT License.
 

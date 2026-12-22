@@ -1,3 +1,4 @@
+# Run from the repository root after a Release build.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
