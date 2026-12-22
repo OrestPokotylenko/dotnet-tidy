@@ -203,35 +203,6 @@ dotnet test tests/DotnetTidy.UnitTests.slnx -c Release --no-build
 dotnet test tests/DotnetTidy.IntegrationTests/DotnetTidy.IntegrationTests.csproj -c Release --no-build
 ```
 
-After the Release build, use `dotnet test -c Release --no-build` for the
-standard suite or run the optional local test driver from the repository root.
-
-```shell
-dotnet run --file eng/test.cs -- 4
-dotnet run --file eng/test.cs -- 1
-dotnet run --file eng/test.cs -- 4 --coverage
-dotnet run --file eng/verify.cs
-```
-
-Four integration workers are recommended locally. Each runs whole classes
-in a separate process. Core and CLI each run once alongside them. One worker
-runs all three projects sequentially. An optional second number limits the
-run in seconds. Use Ctrl+C to cancel. Rebuild after changing test sources.
-
-Each run prints its directory under `artifacts/test-runs`. Successful runs
-write combined xUnit `results.xml` and, with `--coverage`, Coverlet
-`coverage.json`. Coverage needs extra disk space for private binary copies.
-The last command checks process cleanup and report validation using a delayed
-child and synthetic reports. The two registry-sensitive tests run only under
-the disposable Windows observer. CI uses ordinary `dotnet test`. The parallel
-runner is for local use only.
-
-For an optional local comparison, run `pwsh -File eng/verify-parallel-tests.ps1`
-from the repository root with PowerShell 7.4 or later. This runs the full suite
-three times to compare ordinary test results with four-worker runs with and
-without coverage. The coverage comparison checks Core locations. The current
-collector reports no separate CLI module.
-
 Licensed under the MIT License.
 
 ## Releases

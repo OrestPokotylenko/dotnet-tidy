@@ -67,6 +67,27 @@ public sealed class PackageArtifactTests
     }
 
     [Fact]
+    public async Task CopyToAsync_WhenBuildIsCanceled_CleansUpWithoutPublishing()
+    {
+        string? producer = null;
+        using var cancellation = new CancellationTokenSource();
+        PackageArtifact artifact = new(workspace =>
+        {
+            producer = workspace.RootPath;
+            File.WriteAllBytes(Path.Combine(workspace.FeedPath, "Partial.nupkg"), []);
+            cancellation.Cancel();
+            return Task.FromCanceled(cancellation.Token);
+        });
+
+        using TemporaryDotnetWorkspace consumer = new();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => artifact.CopyToAsync(consumer));
+
+        Assert.NotNull(producer);
+        Assert.False(Directory.Exists(producer));
+        Assert.Empty(Directory.EnumerateFiles(consumer.FeedPath));
+    }
+
+    [Fact]
     public async Task CopyToAsync_WhenBuildFails_CleansUpAndNeverPublishesPartialPackage()
     {
         List<string> producers = [];

@@ -20,7 +20,6 @@ public sealed class AnalysisSummaryTests
         CommandResult result = await invocation.InvokeAsync(analysis);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(ThisAssembly.NuGetPackageVersion, AnalysisReporter.GetVersion());
         Assert.Contains($"DotnetTidy {AnalysisReporter.GetVersion()}", result.Output);
         Assert.Contains("App.csproj - 1 project", result.Output);
         Assert.Contains("Used", result.Output);
@@ -35,6 +34,17 @@ public sealed class AnalysisSummaryTests
             result.Output.IndexOf("App.csproj - 1 project", StringComparison.Ordinal));
         Assert.True(result.Output.IndexOf("App.csproj - 1 project", StringComparison.Ordinal) <
             result.Output.IndexOf("Summary", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ReportUsesFullPackageVersion()
+    {
+        using TidyCommandTestContext invocation = new();
+        CommandResult report = await invocation.InvokeAsync(invocation.CreateResult(AnalysisCompletion.Complete));
+
+        Assert.StartsWith("0.1.0-alpha.", AnalysisReporter.GetVersion());
+        Assert.Equal(ThisAssembly.NuGetPackageVersion, AnalysisReporter.GetVersion());
+        Assert.Contains($"DotnetTidy {AnalysisReporter.GetVersion()}", report.Output);
     }
 
     [Fact]

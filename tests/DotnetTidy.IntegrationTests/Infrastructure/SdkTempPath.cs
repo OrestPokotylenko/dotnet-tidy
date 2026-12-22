@@ -6,19 +6,6 @@ internal static class SdkTempPath
     // Escaping command-line properties cannot protect those paths.
     internal static string Root { get; } = SelectRoot();
 
-    internal static string CreateScratchDirectory()
-    {
-        if (Root == Path.GetTempPath())
-        {
-            return Directory.CreateTempSubdirectory("tidy-").FullName;
-        }
-
-        string path = Path.Combine(Root, $"tidy-{Guid.NewGuid():N}");
-        return OperatingSystem.IsWindows()
-            ? Directory.CreateDirectory(path).FullName
-            : Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute).FullName;
-    }
-
     private static string SelectRoot()
     {
         string temp = Path.GetTempPath();
