@@ -223,7 +223,8 @@ write combined xUnit `results.xml` and, with `--coverage`, Coverlet
 `coverage.json`. Coverage needs extra disk space for private binary copies.
 The last command checks process cleanup and report validation using a delayed
 child and synthetic reports. The two registry-sensitive tests run only under
-the disposable Windows observer. The manual **Verify parallel tests** workflow
+the disposable Windows observer. On pull requests targeting `develop`,
+the **Verify parallel tests** workflow
 uses ordinary `dotnet test` as its reference for both parallel modes on
 Windows, Linux and macOS. It compares test outcomes and instrumented coverage
 locations. The current collector reports Core but no separate CLI module.

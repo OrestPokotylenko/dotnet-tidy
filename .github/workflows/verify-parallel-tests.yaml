@@ -1,6 +1,9 @@
 name: Verify parallel tests
 
-on: workflow_dispatch
+on:
+  pull_request:
+    branches:
+      - develop
 
 permissions:
   contents: read
