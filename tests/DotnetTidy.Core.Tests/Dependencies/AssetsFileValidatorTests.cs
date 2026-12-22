@@ -269,23 +269,15 @@ public sealed class AssetsFileValidatorTests
     private static ValidationScenario CreateScenario()
     {
         return DependencyTestData.CreateValidationScenario(
-            CreateProjectPath());
+            DependencyTestData.CreateProjectPath());
     }
 
     private static ValidationScenario CreateCpmScenario()
     {
         return DependencyTestData.CreateCpmValidationScenario(
-            CreateProjectPath());
+            DependencyTestData.CreateProjectPath());
     }
 
-    private static string CreateProjectPath()
-    {
-        return Path.Combine(
-            Path.GetTempPath(),
-            "DotnetTidy.Tests",
-            Guid.NewGuid().ToString("N"),
-            "Root.csproj");
-    }
 
     private static EvaluatedProject ReplaceFramework(
         EvaluatedProject project,

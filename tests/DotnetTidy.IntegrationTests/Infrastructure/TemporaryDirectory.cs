@@ -12,7 +12,7 @@ internal sealed class TemporaryDirectory : IDisposable
     public TemporaryDirectory()
     {
         _temporaryRoot = System.IO.Path.GetFullPath(System.IO.Path.Combine(
-            System.IO.Path.GetTempPath(),
+            SdkTempPath.Root,
             "DotnetTidy.IntegrationTests"));
 
         Path = System.IO.Path.Combine(
