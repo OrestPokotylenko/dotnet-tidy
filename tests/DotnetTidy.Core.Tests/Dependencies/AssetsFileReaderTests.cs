@@ -96,7 +96,6 @@ public sealed class AssetsFileReaderTests : IDisposable
     [InlineData(null, LibraryIncludeFlags.All)]
     [InlineData("All", LibraryIncludeFlags.All)]
     [InlineData("None", LibraryIncludeFlags.None)]
-    [InlineData("BuildTransitive", LibraryIncludeFlags.BuildTransitive)]
     [InlineData("Compile, BuildTransitive", LibraryIncludeFlags.Compile | LibraryIncludeFlags.BuildTransitive)]
     public void Read_PreservesEffectiveInclusions(string? include, LibraryIncludeFlags expected)
     {

@@ -12,6 +12,15 @@ namespace DotnetTidy.Core.Tests.Dependencies;
 
 internal static class DependencyTestData
 {
+    internal static string CreateProjectPath()
+    {
+        return Path.Combine(
+            Path.GetTempPath(),
+            "DotnetTidy.Tests",
+            Guid.NewGuid().ToString("N"),
+            "Root.csproj");
+    }
+
     public const string Framework = "net10.0";
     public const string DirectPackage = "Direct.Package";
     public const string TransitivePackage = "Transitive.Package";

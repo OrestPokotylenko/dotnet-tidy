@@ -1,0 +1,40 @@
+name: Verify parallel tests
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: 'false'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-dotnet
+      - uses: ./.github/actions/restore
+      - run: dotnet build DotnetTidy.slnx -c Release --no-restore
+      - name: Compare serial and parallel results
+        shell: pwsh
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          BUILD_CONFIGURATION: Release
+          TEST_TARGET: tests/DotnetTidy.IntegrationTests/DotnetTidy.IntegrationTests.csproj
+        run: |
+          if ($IsMacOS -and [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'Arm64') {
+              throw 'The status-pipe regression requires an ARM64 macOS runner.'
+          }
+          if ($IsWindows) {
+              ./.github/scripts/verify-windows-environment.ps1 -VerifyParallel
+          } else {
+              ./.github/scripts/verify-parallel-tests.ps1
+          }

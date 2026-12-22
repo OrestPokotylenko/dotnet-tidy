@@ -25,8 +25,8 @@ public sealed class AssemblyDependencyMapperTests : IDisposable
         ]);
         FrameworkUsageAnalysis usage = CreateUsage(
         [
-            CreateAssembly("Shared", firstPath, isUsed: true),
-            CreateAssembly("Shared", secondPath, isUsed: false)
+            UsageTestData.CreateAssembly("Shared", firstPath, isUsed: true),
+            UsageTestData.CreateAssembly("Shared", secondPath, isUsed: false)
         ]);
 
         FrameworkAssemblyMappingAnalysis result = AssemblyDependencyMapper.Map(
@@ -62,7 +62,7 @@ public sealed class AssemblyDependencyMapperTests : IDisposable
         FrameworkAssemblyMappingAnalysis result = AssemblyDependencyMapper.Map(
             CreateEvaluation(),
             graph,
-            CreateUsage([CreateAssembly("Fallback", assetPath, false)]),
+            CreateUsage([UsageTestData.CreateAssembly("Fallback", assetPath, false)]),
             CreateReferenceResolution(),
             TestContext.Current.CancellationToken);
 
@@ -257,9 +257,9 @@ public sealed class AssemblyDependencyMapperTests : IDisposable
             CreateGraph([]),
             CreateUsage(
             [
-                CreateAssembly("System.Example", frameworkPath, false),
-                CreateAssembly("Custom", explicitPath, true),
-                CreateAssembly("System.NotAFramework", unknownPath, false)
+                UsageTestData.CreateAssembly("System.Example", frameworkPath, false),
+                UsageTestData.CreateAssembly("Custom", explicitPath, true),
+                UsageTestData.CreateAssembly("System.NotAFramework", unknownPath, false)
             ]),
             references,
             TestContext.Current.CancellationToken);
@@ -302,7 +302,7 @@ public sealed class AssemblyDependencyMapperTests : IDisposable
             AssemblyDependencyMapper.Map(
                 CreateEvaluation(),
                 graph,
-                CreateUsage([CreateAssembly("Ambiguous", assetPath, true)]),
+                CreateUsage([UsageTestData.CreateAssembly("Ambiguous", assetPath, true)]),
                 references,
                 TestContext.Current.CancellationToken).Assemblies);
 
@@ -423,20 +423,6 @@ public sealed class AssemblyDependencyMapperTests : IDisposable
             Resources: [],
             Tools: [],
             HasLibraryInventory: true);
-    }
-
-    private static AssemblyUsage CreateAssembly(
-        string name,
-        string path,
-        bool isUsed)
-    {
-        return new AssemblyUsage(
-            $"{name}, Version=1.0.0.0",
-            name,
-            "1.0.0.0",
-            path,
-            ReferencedProjectPath: null,
-            isUsed);
     }
 
     private static EvaluatedTargetFramework CreateEvaluation()

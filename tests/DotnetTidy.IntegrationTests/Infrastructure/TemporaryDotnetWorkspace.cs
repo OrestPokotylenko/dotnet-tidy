@@ -53,36 +53,36 @@ internal sealed class TemporaryDotnetWorkspace : IDisposable
         get;
     }
 
-    public IReadOnlyDictionary<string, string> EnvironmentVariables =>
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    public IReadOnlyDictionary<string, string> EnvironmentVariables
+    {
+        get
         {
-            ["DOTNET_CLI_HOME"] = CliHomePath,
-            ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
-            ["DOTNET_NOLOGO"] = "1",
-            ["NUGET_HTTP_CACHE_PATH"] = HttpCachePath,
-            ["NUGET_PACKAGES"] = PackageCachePath
-        };
+            Dictionary<string, string> environment = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["DOTNET_CLI_HOME"] = CliHomePath,
+                ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
+                ["DOTNET_NOLOGO"] = "1",
+                ["NUGET_HTTP_CACHE_PATH"] = HttpCachePath,
+                ["NUGET_PACKAGES"] = PackageCachePath
+            };
+            if (SdkTempPath.Root != Path.GetTempPath())
+            {
+                environment["TEMP"] = environment["TMP"] = environment["TMPDIR"] = RootPath;
+            }
+            return environment;
+        }
+    }
+
+    // ArgumentList handles spaces, but MSBuild also splits -p values on commas and semicolons.
+    internal static string RestoreProperty(string name, string path) =>
+        $"-p:{name}={path.Replace("%", "%25", StringComparison.Ordinal)
+            .Replace(",", "%2C", StringComparison.Ordinal)
+            .Replace(";", "%3B", StringComparison.Ordinal)}";
 
     public async Task CreatePackageAsync(
         TemporaryProject packageProject,
         CancellationToken ct = default)
     {
-        DotnetCommandResult restore = await DotnetCommand.RunAsync(
-            RootPath,
-            [
-                "restore",
-                packageProject.ProjectPath,
-                "--configfile",
-                NuGetConfigPath,
-                "--packages",
-                PackageCachePath,
-                "--no-cache"
-            ],
-            EnvironmentVariables,
-            ct);
-
-        restore.EnsureSuccess();
-
         DotnetCommandResult pack = await DotnetCommand.RunAsync(
             RootPath,
             [
@@ -90,7 +90,10 @@ internal sealed class TemporaryDotnetWorkspace : IDisposable
                 packageProject.ProjectPath,
                 "--configuration",
                 "Release",
-                "--no-restore",
+                RestoreProperty("RestoreConfigFile", NuGetConfigPath),
+                RestoreProperty("RestorePackagesPath", PackageCachePath),
+                "-p:RestoreNoCache=true",
+                "-p:RestoreNoHttpCache=true",
                 "--output",
                 FeedPath
             ],
@@ -100,15 +103,27 @@ internal sealed class TemporaryDotnetWorkspace : IDisposable
         pack.EnsureSuccess();
     }
 
+    public Task RestoreSuccessfullyAsync(TemporaryProject project) =>
+        RestoreSuccessfullyAsync(project.ProjectPath);
+
+    public async Task RestoreSuccessfullyAsync(string projectOrSolution)
+    {
+        DotnetCommandResult restore = await RestoreAsync(projectOrSolution, TestContext.Current.CancellationToken);
+        restore.EnsureSuccess();
+    }
+
     public Task<DotnetCommandResult> RestoreAsync(
         TemporaryProject project,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        RestoreAsync(project.ProjectPath, ct);
+
+    private Task<DotnetCommandResult> RestoreAsync(string projectOrSolution, CancellationToken ct)
     {
         return DotnetCommand.RunAsync(
             RootPath,
             [
                 "restore",
-                project.ProjectPath,
+                projectOrSolution,
                 "--configfile",
                 NuGetConfigPath,
                 "--packages",
@@ -118,6 +133,22 @@ internal sealed class TemporaryDotnetWorkspace : IDisposable
             ],
             EnvironmentVariables,
             ct);
+    }
+
+    public async Task RestoreAndBuildAsync(TemporaryProject project, CancellationToken ct)
+    {
+        DotnetCommandResult build = await DotnetCommand.RunAsync(
+            RootPath,
+            [
+                "build", project.ProjectPath, "--configuration", "Release",
+                RestoreProperty("RestoreConfigFile", NuGetConfigPath),
+                RestoreProperty("RestorePackagesPath", PackageCachePath),
+                "-p:RestoreNoCache=true",
+                "-p:RestoreForceEvaluate=true"
+            ],
+            EnvironmentVariables,
+            ct);
+        build.EnsureSuccess();
     }
 
     public Task<DotnetCommandResult> BuildAsync(

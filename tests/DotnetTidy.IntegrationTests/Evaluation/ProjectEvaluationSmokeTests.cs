@@ -11,6 +11,27 @@ public sealed class ProjectEvaluationSmokeTests
     private const string PackageVersion = "1.0.0";
 
     [Fact]
+    public async Task RestoreProperties_PreservePathSeparatorsAndLiteralEscapes()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        TemporaryProject project = TemporaryProject.CreatePackageProject(workspace.RootPath, PackageId, PackageVersion);
+        string folder = Path.Combine(workspace.RootPath, "space #, semi; %2C & more");
+        string config = Path.Combine(folder, "NuGet.config");
+        string packages = Path.Combine(folder, "packages");
+        DotnetCommandResult result = await DotnetCommand.RunAsync(workspace.RootPath,
+            [
+                "msbuild", project.ProjectPath, "-getProperty:RestoreConfigFile,RestorePackagesPath",
+                TemporaryDotnetWorkspace.RestoreProperty("RestoreConfigFile", config),
+                TemporaryDotnetWorkspace.RestoreProperty("RestorePackagesPath", packages)
+            ], workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+        result.EnsureSuccess();
+        using var output = System.Text.Json.JsonDocument.Parse(result.StandardOutput);
+        var properties = output.RootElement.GetProperty("Properties");
+        Assert.Equal(config, properties.GetProperty("RestoreConfigFile").GetString());
+        Assert.Equal(packages, properties.GetProperty("RestorePackagesPath").GetString());
+    }
+
+    [Fact]
     public async Task RestoreAndEvaluate_WithIsolatedFeed_ReturnsPackageMetadata()
     {
         using TemporaryDotnetWorkspace workspace = new();
