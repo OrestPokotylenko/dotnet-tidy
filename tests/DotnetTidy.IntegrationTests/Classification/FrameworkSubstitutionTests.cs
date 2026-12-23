@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Xml.Linq;
+using DotnetTidy.Core.Classification;
 using DotnetTidy.Core.Domain.Analysis;
+using DotnetTidy.Core.Domain.Classification;
 using DotnetTidy.Core.Evaluation;
 using DotnetTidy.IntegrationTests.Infrastructure;
 using Microsoft.CodeAnalysis;
@@ -15,6 +17,7 @@ public sealed class FrameworkSubstitutionTests
     [Theory]
     [InlineData("implicit", false)]
     [InlineData("explicit", true)]
+    [InlineData("runtime", true)]
     [InlineData("transitive", false)]
     [InlineData("package", false)]
     [InlineData("higherPackage", false)]
@@ -26,7 +29,7 @@ public sealed class FrameworkSubstitutionTests
         const string Id = "Fixture.Mvc";
         const string Name = "Microsoft.AspNetCore.Mvc.Core";
         const string FileName = Name + ".dll";
-        const string Asset = "ref/net10.0/" + FileName;
+        string asset = (mode == "runtime" ? "lib" : "ref") + "/net10.0/" + FileName;
         XElement framework = new("FrameworkReference", new XAttribute("Include", "Microsoft.AspNetCore.App"));
         XDocument baseline = TemporaryProject.CreateProjectDocument();
         baseline.Root!.Add(new XElement("ItemGroup", framework));
@@ -41,7 +44,7 @@ public sealed class FrameworkSubstitutionTests
             : older ? CreateAssembly(source, "1.0.0.0") : await File.ReadAllBytesAsync(source, ct);
         PackTool(workspace, Id, files: new Dictionary<string, byte[]>
         {
-            [Asset] = packageAssembly
+            [asset] = packageAssembly
         });
         XDocument project = TemporaryProject.CreateProjectDocument();
         XElement items = new("ItemGroup", new XElement("PackageReference",
@@ -58,6 +61,7 @@ public sealed class FrameworkSubstitutionTests
                 items.Add(new XElement("Reference", new XAttribute("Include", "../" + FileName)));
                 goto case "explicit";
             case "higherPackage":
+            case "runtime":
             case "explicit":
                 items.Add(framework);
                 break;
@@ -79,7 +83,7 @@ public sealed class FrameworkSubstitutionTests
         var mapping = Assert.Single(usage.AssemblyMappings, item => item.Assembly.Name == Name);
         var dependency = Assert.Single(usage.Dependencies, item => item.Id == Id);
         string packagePath = Path.GetFullPath(Path.Combine(workspace.PackageCachePath,
-            Assert.Single(inputs.Graphs).Nodes[Id].PackagePath!, Asset));
+            Assert.Single(inputs.Graphs).Nodes[Id].PackagePath!, asset));
         Assert.True(mapping.Assembly.IsUsed);
         Assert.Equal(selected.Path, mapping.Assembly.Path);
         var owner = Assert.Single(mapping.Candidates);
@@ -103,6 +107,16 @@ public sealed class FrameworkSubstitutionTests
         Assert.Contains(references.Conflicts ?? [], item =>
             item.ItemType == "Reference" && item.Path == packagePath && item.PackageId == Id);
         Assert.Equal(DependencyUsageStatus.Unknown, dependency.Status);
+        if (mode == "runtime")
+        {
+            Assert.Contains(references.Conflicts ?? [], item =>
+                item.ItemType == "Runtime" && item.Path == packagePath && item.PackageId == Id);
+            Assert.Contains(asset, dependency.Assets!.Runtime);
+            var classification = DependencySafetyClassifier.Classify(inputs.Project, inputs.Graphs, inputs.Usage, ct: ct);
+            Assert.Equal(DependencyClassification.Unknown,
+                Assert.Single(classification.Declarations, item => item.Id == Id).Classification);
+        }
+
         if (mode == "relative")
         {
             Assert.Contains(references.Conflicts ?? [], item =>
@@ -113,6 +127,34 @@ public sealed class FrameworkSubstitutionTests
 
         Assert.Contains(dependency.Diagnostics, item => item.Id == "DTU2018" &&
             item.Message.Contains(older ? "1.0.0.0" : "10.0.0.0", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReadAsync_DeduplicatesEquivalentReferenceConflicts()
+    {
+        using TemporaryDotnetWorkspace workspace = new();
+        var project = TemporaryProject.CreateProjectDocument();
+        project.Root!.Add(XElement.Parse("""
+            <Target Name="DuplicateConflicts" AfterTargets="ResolveReferences">
+              <ItemGroup>
+                <_ConflictPackageFiles Include="Duplicate.dll;Duplicate.dll"
+                    ConflictItemType="Reference" NuGetPackageId="Fixture" NuGetPackageVersion="1.0.0" />
+              </ItemGroup>
+              <Error Condition="@(_ConflictPackageFiles->WithMetadataValue('NuGetPackageId', 'Fixture')->Count()) != 2"
+                     Text="Expected two equivalent conflict records before reading." />
+            </Target>
+            """));
+        var consumer = TemporaryProject.Create(workspace.RootPath, "Consumer", project);
+        await workspace.RestoreSuccessfullyAsync(consumer);
+        var evaluation = ProjectEvaluator.Evaluate(consumer.ProjectPath);
+        var result = await ResolvedAssemblyReferenceReader.ReadAsync(consumer.ProjectPath,
+            Assert.Single(evaluation.TargetFrameworks), TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnalysisStatus.Success, result.Status);
+        var conflict = Assert.Single(result.Conflicts ?? [], item => item.PackageId == "Fixture");
+        Assert.Equal("Reference", conflict.ItemType);
+        Assert.Equal("1.0.0", conflict.PackageVersion);
+        Assert.Equal("Duplicate.dll", Path.GetFileName(conflict.Path));
     }
 
     [Fact]
