@@ -11,14 +11,14 @@ using DotnetTidy.IntegrationTests.Infrastructure;
 namespace DotnetTidy.IntegrationTests.Analysis;
 
 [Collection(MSBuildIntegrationCollectionDefinition.Name)]
-public sealed class NuGetAuditAnalysisTests
+public sealed class NuGetAuditAnalysisTests(AuditPackageFixture fixture) : IClassFixture<AuditPackageFixture>
 {
     [Fact]
     public async Task AuditWarning_AllowsCompleteAnalysisAndAppearsInDefaultAndVerboseOutput()
     {
         using TemporaryDotnetWorkspace workspace = new();
         using LocalAuditFeed feed = new();
-        await CreatePackageAsync(workspace);
+        await fixture.Package.CopyToAsync(workspace);
         feed.AddTo(workspace);
         TemporaryProject project = CreateConsumer(workspace, "AuditOnly");
         (await workspace.RestoreAsync(project, TestContext.Current.CancellationToken)).EnsureSuccess();
@@ -51,7 +51,7 @@ public sealed class NuGetAuditAnalysisTests
     {
         using TemporaryDotnetWorkspace workspace = new();
         using LocalAuditFeed feed = new();
-        await CreatePackageAsync(workspace);
+        await fixture.Package.CopyToAsync(workspace);
         feed.AddTo(workspace);
         TemporaryProject project = CreateConsumer(workspace, "BrokenAudit",
             "internal sealed class Broken { MissingType Value; }");
@@ -73,7 +73,7 @@ public sealed class NuGetAuditAnalysisTests
     {
         using TemporaryDotnetWorkspace workspace = new();
         using LocalAuditFeed feed = new();
-        await CreatePackageAsync(workspace);
+        await fixture.Package.CopyToAsync(workspace);
         feed.AddTo(workspace);
         TemporaryProject project = CreateConsumer(workspace, "MissingReference");
         (await workspace.RestoreAsync(project, TestContext.Current.CancellationToken)).EnsureSuccess();
@@ -101,7 +101,7 @@ public sealed class NuGetAuditAnalysisTests
     {
         using TemporaryDotnetWorkspace workspace = new();
         using LocalAuditFeed feed = new();
-        await CreatePackageAsync(workspace);
+        await fixture.Package.CopyToAsync(workspace);
         feed.AddTo(workspace);
         TemporaryProject project = CreateConsumer(workspace, "Promoted");
         XDocument document = XDocument.Load(project.ProjectPath);
@@ -138,8 +138,9 @@ public sealed class NuGetAuditAnalysisTests
         firstDocument.Root!.Element("PropertyGroup")!.Element("TargetFramework")!.ReplaceWith(
             new XElement("TargetFrameworks", "net9.0;net10.0"));
         firstDocument.Save(first.ProjectPath);
-        (await workspace.RestoreAsync(first, TestContext.Current.CancellationToken)).EnsureSuccess();
-        (await workspace.RestoreAsync(second, TestContext.Current.CancellationToken)).EnsureSuccess();
+        string solutionPath = Path.Combine(workspace.RootPath, "Audited.slnx");
+        TemporarySolution.Write(solutionPath, first.ProjectPath, second.ProjectPath);
+        await workspace.RestoreSuccessfullyAsync(solutionPath);
 
         ProjectUsageAnalysis usage = await AssemblyUsageAnalyzer.AnalyzeAsync(
             ProjectEvaluator.Evaluate(first.ProjectPath), TestContext.Current.CancellationToken);
@@ -151,11 +152,6 @@ public sealed class NuGetAuditAnalysisTests
                 diagnostic.Id == "NU1903" && diagnostic.TargetFramework == framework.TargetFramework);
         });
 
-        string solutionPath = Path.Combine(workspace.RootPath, "Audited.slnx");
-        new XDocument(new XElement("Solution",
-            new XElement("Project", new XAttribute("Path", Path.GetRelativePath(workspace.RootPath, first.ProjectPath))),
-            new XElement("Project", new XAttribute("Path", Path.GetRelativePath(workspace.RootPath, second.ProjectPath)))))
-            .Save(solutionPath);
         DotnetCommandResult normal = await DotnetCommand.RunAsync(workspace.RootPath,
             [typeof(TidyCommand).Assembly.Location, "--solution", solutionPath, "--check"],
             workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
@@ -175,7 +171,7 @@ public sealed class NuGetAuditAnalysisTests
     {
         using TemporaryDotnetWorkspace workspace = new();
         using LocalAuditFeed feed = new(provideVulnerabilityData: false);
-        await CreatePackageAsync(workspace);
+        await fixture.Package.CopyToAsync(workspace);
         feed.AddTo(workspace);
         TemporaryProject project = CreateConsumer(workspace, "NoDatabase");
         (await workspace.RestoreAsync(project, TestContext.Current.CancellationToken)).EnsureSuccess();
@@ -196,7 +192,7 @@ public sealed class NuGetAuditAnalysisTests
     {
         using TemporaryDotnetWorkspace workspace = new();
         using LocalAuditFeed feed = new();
-        await CreatePackageAsync(workspace);
+        await fixture.Package.CopyToAsync(workspace);
         feed.AddTo(workspace);
         TemporaryProject project = CreateConsumer(workspace, "OtherAssetsDiagnostic");
         (await workspace.RestoreAsync(project, TestContext.Current.CancellationToken)).EnsureSuccess();
@@ -219,13 +215,6 @@ public sealed class NuGetAuditAnalysisTests
         Assert.Contains(affected.Diagnostics, diagnostic => diagnostic.Source == "NuGetAssets");
         Assert.DoesNotContain(affected.Classification!.Declarations, declaration =>
             declaration.Classification == DependencyClassification.SafeToRemove);
-    }
-
-    private static async Task CreatePackageAsync(TemporaryDotnetWorkspace workspace)
-    {
-        TemporaryProject package = TemporaryProject.CreatePackageProject(
-            workspace.RootPath, LocalAuditFeed.PackageId, "1.0.0");
-        await workspace.CreatePackageAsync(package, TestContext.Current.CancellationToken);
     }
 
     private static TemporaryProject CreateConsumer(
@@ -251,4 +240,19 @@ public sealed class NuGetAuditAnalysisTests
         DotnetCommand.RunAsync(workspace.RootPath,
             [typeof(TidyCommand).Assembly.Location, "--project", project.ProjectPath, option],
             workspace.EnvironmentVariables, TestContext.Current.CancellationToken);
+}
+
+public sealed class AuditPackageFixture
+{
+    internal PackageArtifact Package
+    {
+        get;
+    } = new(CreatePackageAsync);
+
+    private static async Task CreatePackageAsync(TemporaryDotnetWorkspace workspace)
+    {
+        TemporaryProject package = TemporaryProject.CreatePackageProject(
+            workspace.RootPath, LocalAuditFeed.PackageId, "1.0.0");
+        await workspace.CreatePackageAsync(package, TestContext.Current.CancellationToken);
+    }
 }

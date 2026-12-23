@@ -60,6 +60,7 @@ internal static class DependencyUsageAggregator
                 graph.PackageFolders,
                 status,
                 mappings.Assemblies,
+                mappings.Rejections,
                 [.. participation[dependency.Id].Distinct().OrderBy(item => item.Kind)
                     .ThenBy(item => item.AssetPath, StringComparer.Ordinal)]);
             dependencies.Add(ordinary with { RuntimeUsage = [.. runtime[dependency.Id]] });
@@ -109,11 +110,16 @@ internal static class DependencyUsageAggregator
         IReadOnlyList<string> packageFolders,
         AnalysisStatus analysisStatus,
         IReadOnlyList<AssemblyDependencyMapping> mappings,
+        IReadOnlyDictionary<string, RejectedCompileAsset>? rejections,
         DependencyParticipationEvidence[] participationEvidence)
     {
+        // Keep exact path ownership in the framework mapping, but a simultaneous rejection
+        // makes that mapping unreliable as either positive or negative package usage.
         AssemblyDependencyMapping[] associatedMappings = [.. mappings.Where(
             mapping => mapping.Candidates.Any(candidate =>
                 candidate.DependencyId is not null &&
+                (mapping.Status != AssemblyMappingStatus.Mapped || candidate.AssetPath is null ||
+                 rejections?.ContainsKey(candidate.AssetPath) != true) &&
                 string.Equals(
                     candidate.DependencyId,
                     dependency.Id,
@@ -191,16 +197,22 @@ internal static class DependencyUsageAggregator
                 participationEvidence);
         }
 
-        if (dependency.Type == DependencyType.Package &&
-            GetCompileAssetProblem(dependency, packageFolders, associatedMappings) is string problem)
+        if (dependency.Type == DependencyType.Package)
         {
-            return CreateUsage(
-                dependency,
-                DependencyUsageStatus.Unknown,
-                associatedMappings,
-                "DTU2006",
-                $"Package '{dependency.Id}' version '{dependency.Version}'. {problem}",
-                participationEvidence);
+            List<AnalysisDiagnostic> diagnostics = [];
+            string? problem = GetCompileAssetProblem(dependency, packageFolders, associatedMappings, rejections, diagnostics);
+            if (problem is not null)
+            {
+                diagnostics.Add(new AnalysisDiagnostic("DependencyUsage", "DTU2006", AnalysisDiagnosticSeverity.Warning,
+                    $"Package '{dependency.Id}' version '{dependency.Version}'. {problem}"));
+            }
+
+            if (diagnostics.Count > 0)
+            {
+                return new DependencyUsage(dependency.Id, dependency.Version, dependency.Type,
+                    dependency.IsDirectDependency, false, DependencyUsageStatus.Unknown, dependency.Assets,
+                    null, associatedMappings, OrderDiagnostics(diagnostics), participationEvidence);
+            }
         }
 
         if (dependency.Type == DependencyType.Project &&
@@ -238,7 +250,9 @@ internal static class DependencyUsageAggregator
     private static string? GetCompileAssetProblem(
         DependencyNode dependency,
         IReadOnlyList<string> packageFolders,
-        IReadOnlyList<AssemblyDependencyMapping> mappings)
+        IReadOnlyList<AssemblyDependencyMapping> mappings,
+        IReadOnlyDictionary<string, RejectedCompileAsset>? rejections,
+        List<AnalysisDiagnostic> diagnostics)
     {
         if (dependency.PackagePath is null || packageFolders.Count == 0)
         {
@@ -259,10 +273,12 @@ internal static class DependencyUsageAggregator
 
         List<string> missing = [];
         List<string> unobserved = [];
+        List<string> rejected = [];
 
         foreach (string asset in dependency.Assets.Compile)
         {
             bool installed = false;
+            RejectedCompileAsset? rejection = null;
             bool accountedFor = false;
 
             foreach (string packageFolder in packageFolders)
@@ -276,6 +292,12 @@ internal static class DependencyUsageAggregator
                     continue;
                 }
 
+                if (rejections is not null && rejections.TryGetValue(assetPath, out var match) &&
+                    string.Equals(match.PackageId, dependency.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    rejection = match;
+                }
+
                 installed = true;
                 if (mappedPaths.Contains(assetPath))
                 {
@@ -284,13 +306,34 @@ internal static class DependencyUsageAggregator
                 }
             }
 
-            if (!accountedFor)
+            if (accountedFor)
+            {
+                continue;
+            }
+
+            if (rejection?.Substitution is { } substitution)
+            {
+                string framework = substitution.FrameworkVersion is null
+                    ? substitution.FrameworkName
+                    : $"{substitution.FrameworkName} {substitution.FrameworkVersion}";
+                diagnostics.Add(new AnalysisDiagnostic("DependencyUsage", "DTU2018", AnalysisDiagnosticSeverity.Warning,
+                    $"MSBuild rejected compile asset '{asset}' (assembly {substitution.PackageAssemblyVersion}) " +
+                    $"from package '{dependency.Id}' version '{dependency.Version}'. " +
+                    $"MSBuild and Roslyn selected '{substitution.ReferencePath}' " +
+                    $"(assembly {substitution.FrameworkAssemblyVersion}) from framework '{framework}'. " +
+                    "This framework substitution does not establish that the package can be removed."));
+            }
+            else if (rejection is not null)
+            {
+                rejected.Add(asset);
+            }
+            else
             {
                 (installed ? unobserved : missing).Add(asset);
             }
         }
 
-        if (missing.Count == 0 && unobserved.Count == 0)
+        if (missing.Count == 0 && unobserved.Count == 0 && rejected.Count == 0)
         {
             return null;
         }
@@ -306,6 +349,12 @@ internal static class DependencyUsageAggregator
         {
             problems.Add($"Installed compile assets without a matching Roslyn reference: {FormatAssets(unobserved)}. " +
                 "Check MSBuild reference resolution and conflict diagnostics for this target framework.");
+        }
+
+        if (rejected.Count > 0)
+        {
+            problems.Add($"MSBuild rejected compile assets: {FormatAssets(rejected)}. " +
+                "A unique framework substitution could not be established.");
         }
 
         return string.Join(" ", problems);

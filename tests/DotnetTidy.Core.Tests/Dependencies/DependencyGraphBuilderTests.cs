@@ -13,7 +13,7 @@ public sealed class DependencyGraphBuilderTests
     [Fact]
     public void Build_WithValidLockFile_BuildsNodesEdgesAndDirectness()
     {
-        string projectPath = CreateProjectPath();
+        string projectPath = DependencyTestData.CreateProjectPath();
         LockFile lockFile =
             DependencyTestData.CreateGraphLockFile(projectPath);
 
@@ -58,7 +58,7 @@ public sealed class DependencyGraphBuilderTests
     public void Build_WithUnknownDependencyType_PreservesUnknownNode()
     {
         LockFile lockFile = DependencyTestData.CreateGraphLockFile(
-            CreateProjectPath());
+            DependencyTestData.CreateProjectPath());
         LockFileTarget target = Assert.Single(lockFile.Targets);
         target.Libraries.Add(new LockFileTargetLibrary
         {
@@ -85,7 +85,7 @@ public sealed class DependencyGraphBuilderTests
     public void Build_WithMissingDependencyTarget_ThrowsInvalidDataException()
     {
         LockFile lockFile = DependencyTestData.CreateGraphLockFile(
-            CreateProjectPath());
+            DependencyTestData.CreateProjectPath());
         LockFileTarget target = Assert.Single(lockFile.Targets);
         LockFileTargetLibrary direct = target.Libraries.Single(
             library => library.Name == DependencyTestData.DirectPackage);
@@ -110,7 +110,7 @@ public sealed class DependencyGraphBuilderTests
     public void Build_WithFilteredTransitiveDependency_OmitsUnresolvedEdge()
     {
         LockFile lockFile = DependencyTestData.CreateGraphLockFile(
-            CreateProjectPath());
+            DependencyTestData.CreateProjectPath());
         LockFileTarget target = Assert.Single(lockFile.Targets);
         LockFileTargetLibrary direct = target.Libraries.Single(
             library => library.Name == DependencyTestData.DirectPackage);
@@ -129,7 +129,7 @@ public sealed class DependencyGraphBuilderTests
     public void Build_WithoutPackageSpec_ThrowsInvalidDataException()
     {
         LockFile lockFile = DependencyTestData.CreateGraphLockFile(
-            CreateProjectPath());
+            DependencyTestData.CreateProjectPath());
         lockFile.PackageSpec = null;
 
         InvalidDataException exception =
@@ -143,7 +143,7 @@ public sealed class DependencyGraphBuilderTests
     public void Build_WithProjectMissingMsBuildPath_ThrowsInvalidDataException()
     {
         LockFile lockFile = DependencyTestData.CreateGraphLockFile(
-            CreateProjectPath());
+            DependencyTestData.CreateProjectPath());
         int projectLibraryIndex = lockFile.Libraries
             .Select((library, index) => (library, index))
             .Single(item =>
@@ -163,14 +163,5 @@ public sealed class DependencyGraphBuilderTests
         Assert.Equal(
             "Referenced project path is missing.",
             exception.Message);
-    }
-
-    private static string CreateProjectPath()
-    {
-        return Path.Combine(
-            Path.GetTempPath(),
-            "DotnetTidy.Tests",
-            Guid.NewGuid().ToString("N"),
-            "Root.csproj");
     }
 }

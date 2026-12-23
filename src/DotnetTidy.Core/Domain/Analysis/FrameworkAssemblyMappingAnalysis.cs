@@ -7,4 +7,16 @@ internal sealed record FrameworkAssemblyMappingAnalysis(
     string? RuntimeIdentifier,
     AnalysisStatus Status,
     IReadOnlyList<AssemblyDependencyMapping> Assemblies,
-    IReadOnlyList<AnalysisDiagnostic> Diagnostics);
+    IReadOnlyList<AnalysisDiagnostic> Diagnostics,
+    IReadOnlyDictionary<string, RejectedCompileAsset>? Rejections = null);
+
+internal sealed record RejectedCompileAsset(
+    string PackageId,
+    FrameworkSubstitution? Substitution);
+
+internal sealed record FrameworkSubstitution(
+    string FrameworkName,
+    string? FrameworkVersion,
+    string ReferencePath,
+    string PackageAssemblyVersion,
+    string FrameworkAssemblyVersion);

@@ -241,7 +241,7 @@ internal static class AssemblyUsageAnalyzer
                         DiagnosticSeverity.Error);
 
         diagnostics.AddRange(compilationDiagnostics.Select(
-            ConvertCompilationDiagnostic));
+            diagnostic => ConvertCompilationDiagnostic(diagnostic, framework)));
 
         bool hasCompilationErrors = diagnostics.Any(diagnostic =>
             diagnostic.Source == "Compiler" &&
@@ -478,8 +478,10 @@ internal static class AssemblyUsageAnalyzer
     }
 
     private static AnalysisDiagnostic ConvertCompilationDiagnostic(
-        Diagnostic diagnostic)
+        Diagnostic diagnostic,
+        EvaluatedTargetFramework framework)
     {
+        bool warning = diagnostic.Severity == DiagnosticSeverity.Warning;
         return new AnalysisDiagnostic(
             Source: "Compiler",
             Id: diagnostic.Id,
@@ -487,6 +489,8 @@ internal static class AssemblyUsageAnalyzer
                 ? AnalysisDiagnosticSeverity.Error
                 : AnalysisDiagnosticSeverity.Warning,
             Message: diagnostic.GetMessage(CultureInfo.InvariantCulture),
+            TargetFramework: warning ? framework.TargetFramework : null,
+            RuntimeIdentifier: warning ? framework.RuntimeIdentifier : null,
             Location: GetDiagnosticLocation(diagnostic));
     }
 

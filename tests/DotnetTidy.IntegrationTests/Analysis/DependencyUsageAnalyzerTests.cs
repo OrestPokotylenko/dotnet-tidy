@@ -26,23 +26,23 @@ public sealed class DependencyUsageAnalyzerTests
             "OriginPackage",
             "namespace OriginPackage; public sealed class Marker { }");
 
-        TemporaryProject explicitProject = CreateClassLibrary(
+        TemporaryProject explicitProject = TemporaryProject.CreateClassLibrary(
             workspace,
             "ExplicitDependency",
             "namespace ExplicitDependency; public sealed class Marker { }");
-        await RestoreAndBuildAsync(workspace, explicitProject);
+        await workspace.RestoreAndBuildAsync(explicitProject, TestContext.Current.CancellationToken);
         string explicitAssemblyPath = Path.Combine(
             explicitProject.DirectoryPath,
             "bin",
             "Release",
             "net10.0",
             "ExplicitDependency.dll");
-        TemporaryProject nonCompilingProject = CreateClassLibrary(
+        TemporaryProject nonCompilingProject = TemporaryProject.CreateClassLibrary(
             workspace,
             "BuildOnlyProject",
             "namespace BuildOnlyProject; public sealed class Marker { }");
 
-        XDocument project = CreateProject("net10.0");
+        XDocument project = TemporaryProject.CreateProjectDocument("net10.0");
         project.Root!.Add(
             new XElement(
                 "ItemGroup",
@@ -68,7 +68,7 @@ public sealed class DependencyUsageAnalyzerTests
                 ["Consumer.cs"] =
                     "namespace OriginConsumer; internal sealed class Value { private readonly OriginPackage.Marker _package = new(); private readonly ExplicitDependency.Marker _explicit = new(); }"
             });
-        await RestoreAsync(workspace, consumer);
+        await workspace.RestoreSuccessfullyAsync(consumer);
 
         ProjectDependencyUsageAnalysis result = await AnalyzeAsync(
             consumer,
@@ -114,7 +114,7 @@ public sealed class DependencyUsageAnalyzerTests
             "MissingPackage",
             "namespace MissingPackage; public sealed class Marker { }");
 
-        XDocument project = CreateProject("net10.0");
+        XDocument project = TemporaryProject.CreateProjectDocument("net10.0");
         project.Root!.Add(new XElement(
             "ItemGroup",
             new XElement(
@@ -134,7 +134,7 @@ public sealed class DependencyUsageAnalyzerTests
                 ["Consumer.cs"] =
                     "namespace MissingAssetConsumer; internal sealed class Value { private readonly PresentPackage.Marker _marker = new(); }"
             });
-        await RestoreAsync(workspace, consumer);
+        await workspace.RestoreSuccessfullyAsync(consumer);
 
         EvaluatedProject evaluated = ProjectEvaluator.Evaluate(
             consumer.ProjectPath);
@@ -188,7 +188,7 @@ public sealed class DependencyUsageAnalyzerTests
             "ChildPackage",
             "namespace ChildPackage; public sealed class Marker { }");
 
-        XDocument parentProject = CreateProject("net10.0");
+        XDocument parentProject = TemporaryProject.CreateProjectDocument("net10.0");
         parentProject.Root!.Element("PropertyGroup")!.Add(
             new XElement("PackageId", "DotnetTidy.Integration.Parent"),
             new XElement("PackageVersion", PackageVersion),
@@ -214,7 +214,7 @@ public sealed class DependencyUsageAnalyzerTests
             parentPackage,
             TestContext.Current.CancellationToken);
 
-        XDocument consumerProject = CreateProject("net10.0");
+        XDocument consumerProject = TemporaryProject.CreateProjectDocument("net10.0");
         consumerProject.Root!.Add(new XElement(
             "ItemGroup",
             new XElement(
@@ -230,7 +230,7 @@ public sealed class DependencyUsageAnalyzerTests
                 ["Consumer.cs"] =
                     "namespace TransitiveConsumer; internal sealed class Value { private readonly ChildPackage.Marker _marker = new(); }"
             });
-        await RestoreAsync(workspace, consumer);
+        await workspace.RestoreSuccessfullyAsync(consumer);
 
         FrameworkDependencyUsageAnalysis framework = Assert.Single(
             (await AnalyzeAsync(
@@ -255,15 +255,15 @@ public sealed class DependencyUsageAnalyzerTests
     public async Task Analyze_WithProjectReferences_AggregatesEachProjectIndependently()
     {
         using TemporaryDotnetWorkspace workspace = new();
-        TemporaryProject usedProject = CreateClassLibrary(
+        TemporaryProject usedProject = TemporaryProject.CreateClassLibrary(
             workspace,
             "UsedProjectDependency",
             "namespace UsedProjectDependency; public sealed class Marker { }");
-        TemporaryProject unusedProject = CreateClassLibrary(
+        TemporaryProject unusedProject = TemporaryProject.CreateClassLibrary(
             workspace,
             "UnusedProjectDependency",
             "namespace UnusedProjectDependency; public sealed class Marker { }");
-        XDocument consumerProject = CreateProject("net10.0");
+        XDocument consumerProject = TemporaryProject.CreateProjectDocument("net10.0");
         consumerProject.Root!.Add(new XElement(
             "ItemGroup",
             new XElement(
@@ -281,7 +281,7 @@ public sealed class DependencyUsageAnalyzerTests
                 ["Consumer.cs"] =
                     "namespace ProjectReferenceConsumer; internal sealed class Value { private readonly UsedProjectDependency.Marker _marker = new(); }"
             });
-        await RestoreAsync(workspace, consumer);
+        await workspace.RestoreSuccessfullyAsync(consumer);
 
         FrameworkDependencyUsageAnalysis framework = Assert.Single(
             (await AnalyzeAsync(
@@ -302,7 +302,7 @@ public sealed class DependencyUsageAnalyzerTests
     public async Task Analyze_WithUnrestoredRuntimeIdentifiers_ReportsEveryContext()
     {
         using TemporaryDotnetWorkspace workspace = new();
-        XDocument project = CreateProject("net10.0");
+        XDocument project = TemporaryProject.CreateProjectDocument("net10.0");
         TemporaryProject consumer = TemporaryProject.Create(
             workspace.RootPath,
             "RuntimeConsumer",
@@ -312,7 +312,7 @@ public sealed class DependencyUsageAnalyzerTests
                 ["Consumer.cs"] =
                     "namespace RuntimeConsumer; internal sealed class Value { }"
             });
-        await RestoreAsync(workspace, consumer);
+        await workspace.RestoreSuccessfullyAsync(consumer);
 
         project.Root!.Element("PropertyGroup")!.Add(
             new XElement("RuntimeIdentifiers", "win-x64;linux-x64"));
@@ -391,7 +391,7 @@ public sealed class DependencyUsageAnalyzerTests
         string assemblyName,
         string source)
     {
-        XDocument project = CreateProject("net10.0");
+        XDocument project = TemporaryProject.CreateProjectDocument("net10.0");
         project.Root!.Element("PropertyGroup")!.Add(
             new XElement("PackageId", packageId),
             new XElement("PackageVersion", PackageVersion),
@@ -407,50 +407,5 @@ public sealed class DependencyUsageAnalyzerTests
         await workspace.CreatePackageAsync(
             package,
             TestContext.Current.CancellationToken);
-    }
-
-    private static TemporaryProject CreateClassLibrary(
-        TemporaryDotnetWorkspace workspace,
-        string name,
-        string source)
-    {
-        return TemporaryProject.Create(
-            workspace.RootPath,
-            name,
-            CreateProject("net10.0"),
-            new Dictionary<string, string> { ["Marker.cs"] = source });
-    }
-
-    private static XDocument CreateProject(string targetFramework)
-    {
-        return new XDocument(
-            new XElement(
-                "Project",
-                new XAttribute("Sdk", "Microsoft.NET.Sdk"),
-                new XElement(
-                    "PropertyGroup",
-                    new XElement("TargetFramework", targetFramework),
-                    new XElement("NuGetAudit", "false"))));
-    }
-
-    private static async Task RestoreAsync(
-        TemporaryDotnetWorkspace workspace,
-        TemporaryProject project)
-    {
-        DotnetCommandResult restore = await workspace.RestoreAsync(
-            project,
-            TestContext.Current.CancellationToken);
-        restore.EnsureSuccess();
-    }
-
-    private static async Task RestoreAndBuildAsync(
-        TemporaryDotnetWorkspace workspace,
-        TemporaryProject project)
-    {
-        await RestoreAsync(workspace, project);
-        DotnetCommandResult build = await workspace.BuildAsync(
-            project,
-            TestContext.Current.CancellationToken);
-        build.EnsureSuccess();
     }
 }
