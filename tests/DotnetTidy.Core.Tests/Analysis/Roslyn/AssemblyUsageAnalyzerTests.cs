@@ -54,6 +54,29 @@ public sealed class AssemblyUsageAnalyzerTests
     }
 
     [Fact]
+    public void AnalyzeCompilation_WithWarning_PreservesFrameworkContextAndSuccess()
+    {
+        FrameworkUsageAnalysis result = AssemblyUsageAnalyzer.AnalyzeCompilation(
+            CreateFramework() with
+            {
+                RuntimeIdentifier = "linux-x64"
+            },
+            CreateCompilation("#warning shared"),
+            referencedProjectPaths: [],
+            hasUnresolvedProjectReferences: false,
+            knownDiagnostics: [],
+            ct: TestContext.Current.CancellationToken);
+
+        Assert.Equal(AnalysisStatus.Success, result.Status);
+        AnalysisDiagnostic warning = Assert.Single(result.Diagnostics, item => item.Id == "CS1030");
+        Assert.Equal("Compiler", warning.Source);
+        Assert.Equal(AnalysisDiagnosticSeverity.Warning, warning.Severity);
+        Assert.Equal("net10.0", warning.TargetFramework);
+        Assert.Equal("linux-x64", warning.RuntimeIdentifier);
+        Assert.Equal("(1,10)", warning.Location);
+    }
+
+    [Fact]
     public void AnalyzeCompilation_WithCompilationError_ReturnsIncompleteWithoutUsageEvidence()
     {
         PortableExecutableReference dependency =
@@ -63,7 +86,10 @@ public sealed class AssemblyUsageAnalyzerTests
             dependency);
 
         FrameworkUsageAnalysis result = AssemblyUsageAnalyzer.AnalyzeCompilation(
-            CreateFramework(),
+            CreateFramework() with
+            {
+                RuntimeIdentifier = "linux-x64"
+            },
             compilation,
             referencedProjectPaths: [],
             hasUnresolvedProjectReferences: false,
@@ -76,7 +102,10 @@ public sealed class AssemblyUsageAnalyzerTests
             diagnostic =>
                 diagnostic.Source == "Compiler" &&
                 diagnostic.Id == "CS0246" &&
-                diagnostic.Severity == AnalysisDiagnosticSeverity.Error);
+                diagnostic.Severity == AnalysisDiagnosticSeverity.Error &&
+                diagnostic.TargetFramework == null &&
+                diagnostic.RuntimeIdentifier == null &&
+                diagnostic.Location == "(1,39)");
         Assert.All(result.Assemblies, assembly => Assert.Null(assembly.IsUsed));
     }
 

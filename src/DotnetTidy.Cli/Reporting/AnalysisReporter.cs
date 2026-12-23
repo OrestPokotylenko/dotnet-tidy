@@ -247,6 +247,13 @@ internal static class AnalysisReporter
         console.MarkupLine($"[bold]{heading}[/]");
         foreach (var group in diagnostics)
         {
+            if (group.Key is { Source: "Compiler", Severity: AnalysisDiagnosticSeverity.Warning } &&
+                !string.IsNullOrWhiteSpace(group.Key.Id))
+            {
+                WriteCompilerWarnings(console, group.Key.Id, group, names, verbose);
+                continue;
+            }
+
             bool error = group.Key.Severity == AnalysisDiagnosticSeverity.Error;
             string color = error ? "red" : "yellow";
             string label = error ? "Error" : "Warning";
@@ -310,6 +317,52 @@ internal static class AnalysisReporter
         }
     }
 
+    private static void WriteCompilerWarnings(
+        IAnsiConsole console,
+        string id,
+        IEnumerable<(ProjectAnalysisResult Project, AnalysisDiagnostic Diagnostic)> warnings,
+        Dictionary<string, string> names,
+        bool verbose)
+    {
+        var projects = warnings.GroupBy(item => item.Project.ProjectPath, names.Comparer).ToArray();
+        // A single source occurrence can be reported by several framework/RID compilations.
+        var occurrences = projects.SelectMany(project => project
+            .GroupBy(item => (item.Diagnostic.Message, item.Diagnostic.Location))
+            .Select(group => new { Path = project.Key, group.Key.Message, group.Key.Location, Items = group }))
+            .ToArray();
+        WriteIndented(console, 2, $"[yellow]Warning[/] {Markup.Escape(id)}: " +
+            $"[grey]{occurrences.Length} {(occurrences.Length == 1 ? "occurrence" : "occurrences")} across " +
+            $"{projects.Length} {(projects.Length == 1 ? "project" : "projects")}.[/]");
+        if (!verbose)
+        {
+            return;
+        }
+
+        foreach (var message in occurrences.GroupBy(item => item.Message).OrderBy(group => group.Key, StringComparer.Ordinal))
+        {
+            WriteIndented(console, 4, Markup.Escape(message.Key));
+            foreach (var occurrence in message.OrderBy(item => item.Path, StringComparer.Ordinal)
+                .ThenBy(item => item.Location, StringComparer.Ordinal))
+            {
+                string[] contexts = [.. occurrence.Items
+                    .Select(item => item.Diagnostic)
+                    .Select(diagnostic => (diagnostic.TargetFramework, diagnostic.RuntimeIdentifier) switch
+                    {
+                        (null, null) => null,
+                        (null, string rid) => $"RID {rid}",
+                        (string tfm, null) => tfm,
+                        (string tfm, string rid) => $"{tfm}/{rid}"
+                    })
+                    .OfType<string>()
+                    .Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal)];
+                string suffix = contexts.Length == 0 ? "" : $" ({string.Join(", ", contexts)})";
+                string detail = $"{occurrence.Location ?? "Location unavailable"}: {names[occurrence.Path]}{suffix}";
+                WriteIndented(console, 6, $"[grey]{Markup.Escape(detail)}[/]");
+            }
+        }
+    }
+
     private static string EscapeRuntimeControls(string text)
     {
         System.Text.StringBuilder? escaped = null;
@@ -338,7 +391,7 @@ internal static class AnalysisReporter
             diagnostic.Source,
             diagnostic.Severity,
             diagnostic.Id,
-            diagnostic.Message,
+            aggregateCompilerWarning && !string.IsNullOrWhiteSpace(diagnostic.Id) ? "" : diagnostic.Message,
             aggregateCompilerWarning ? null : diagnostic.Location);
     }
 
