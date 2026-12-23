@@ -102,8 +102,8 @@ public sealed class VerboseReportingTests
         Assert.Contains("Long[Package]" + new string('p', 45) + "1.0.0", compact);
         if (width >= 40)
         {
-            Assert.Contains("\n  Next line", output);
-            Assert.Contains("\n  Final line", output);
+            Assert.Contains("\n    Next line", output);
+            Assert.Contains("\n    Final line", output);
             string details = output.Split("Details\n")[1].Split("Scope:")[0];
             Assert.All(details.Split('\n', StringSplitOptions.RemoveEmptyEntries), line =>
             {

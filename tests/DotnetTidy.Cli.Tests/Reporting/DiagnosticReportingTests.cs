@@ -166,15 +166,138 @@ public sealed class DiagnosticReportingTests
         CommandResult normal = await invocation.InvokeAsync(analysis);
         CommandResult verbose = await invocation.InvokeAsync(analysis, "--verbose");
 
-        Assert.Contains(
-            "Warning CS8618: Non-nullable field must contain a non-null value when exiting constructor.",
-            normal.Output);
-        Assert.Contains("3 occurrences across 2 projects.", normal.Output);
+        Assert.Contains("Warning CS8618: 3 occurrences across 2 projects.", normal.Output);
+        Assert.DoesNotContain("Non-nullable field", normal.Output);
+        Assert.Contains("Non-nullable field must contain a non-null value when exiting constructor.", verbose.Output);
         Assert.DoesNotContain("First.cs(10,5)", normal.Output);
         Assert.Contains("3 occurrences across 2 projects.", verbose.Output);
         Assert.Contains(Path.Combine(invocation.WorkingDirectory, "First.cs(10,5): First"), verbose.Output);
         Assert.Contains("First.cs(20,5): First", verbose.Output);
         Assert.Contains("Second.cs(30,5): Second", verbose.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithSharedWarnings_CountsLocationsPerProjectAndPreservesOrderedContexts()
+    {
+        using TidyCommandTestContext invocation = new();
+        DependencyAnalysisResult analysis = invocation.CreateResult(AnalysisCompletion.Complete);
+        AnalysisDiagnostic shared = new("Compiler", "CS1030", AnalysisDiagnosticSeverity.Warning,
+            "Shared [red]text[/]", TargetFramework: "net9.0", RuntimeIdentifier: "win-x64", Location: "[a].cs(2,1)");
+        ProjectAnalysisResult first = Assert.Single(analysis.Projects) with
+        {
+            ProjectPath = Path.Combine(invocation.WorkingDirectory, "A", "Same.csproj"),
+            Diagnostics =
+            [
+                shared,
+                shared,
+                shared with { TargetFramework = "net10.0", RuntimeIdentifier = "linux-x64" },
+                shared with { Location = "[a].cs(1,1)" },
+                shared with { Message = "Older", RuntimeIdentifier = null },
+                shared with { Id = "CS0001", Location = null, TargetFramework = null }
+            ]
+        };
+        ProjectAnalysisResult second = first with
+        {
+            ProjectPath = Path.Combine(invocation.WorkingDirectory, "B", "Same.csproj"),
+            Diagnostics = [shared]
+        };
+        analysis = analysis with { Projects = [first, second] };
+
+        CommandResult normal = await invocation.InvokeAsync(analysis);
+        CommandResult verbose = await invocation.InvokeAsync(analysis, "--verbose");
+        CommandResult shuffled = await invocation.InvokeAsync(analysis with
+        {
+            Projects = [second, first with { Diagnostics = [.. first.Diagnostics.Reverse()] }]
+        }, "--verbose");
+
+        Assert.Contains("Warning CS1030: 4 occurrences across 2 projects.", normal.Output);
+        Assert.DoesNotContain("Older", normal.Output);
+        Assert.DoesNotContain("Shared", normal.Output);
+        string a = Path.Combine("A", "Same.csproj");
+        string b = Path.Combine("B", "Same.csproj");
+        string[] expected =
+        [
+            "Warning CS0001: 1 occurrence across 1 project.",
+            "Shared [red]text[/]",
+            $"Location unavailable: {a} (RID win-x64)",
+            "Warning CS1030: 4 occurrences across 2 projects.",
+            "Older",
+            $"[a].cs(2,1): {a} (net9.0)",
+            "Shared [red]text[/]",
+            $"[a].cs(1,1): {a} (net9.0/win-x64)",
+            $"[a].cs(2,1): {a} (net10.0/linux-x64, net9.0/win-x64)",
+            $"[a].cs(2,1): {b} (net9.0/win-x64)"
+        ];
+        Assert.Equal(expected, WarningLines(verbose.Output));
+        Assert.Equal(expected, WarningLines(shuffled.Output));
+
+        static string[] WarningLines(string output) => [.. output
+            .Split(Environment.NewLine, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .SkipWhile(line => line != "Warnings").Skip(1).TakeWhile(line => line != "Summary")];
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public async Task InvokeAsync_WithMissingIdAndMixedDiagnostics_PreservesDetails(string? id)
+    {
+        using TidyCommandTestContext invocation = new();
+        DependencyAnalysisResult analysis = invocation.CreateResult(AnalysisCompletion.Incomplete);
+        AnalysisDiagnostic warning = new("Compiler", "CS1030", AnalysisDiagnosticSeverity.Warning, "Notice");
+        ProjectAnalysisResult project = Assert.Single(analysis.Projects) with
+        {
+            Diagnostics =
+            [
+                warning, warning,
+                warning with { Id = id, Message = "No code" },
+                warning with { Severity = AnalysisDiagnosticSeverity.Error, Message = "Broken", Location = "File.cs(1,2)" },
+                new AnalysisDiagnostic("NuGetAudit", "NU1903", AnalysisDiagnosticSeverity.Warning, "Vulnerability"),
+                new AnalysisDiagnostic("Analysis", "DTA4001", AnalysisDiagnosticSeverity.Warning, "Review")
+            ]
+        };
+        analysis = analysis with { Projects = [project] };
+
+        CommandResult normal = await invocation.InvokeAsync(analysis);
+        CommandResult verbose = await invocation.InvokeAsync(analysis, "--verbose");
+
+        Assert.Equal(3, normal.ExitCode);
+        Assert.Contains("Diagnostics", normal.Output);
+        Assert.Contains("Warning CS1030: 1 occurrence across 1 project.", normal.Output);
+        Assert.Contains("No code", normal.Output);
+        Assert.Contains("Error CS1030: File.cs(1,2): Broken", normal.Output);
+        Assert.Contains("Warning NU1903: Vulnerability", normal.Output);
+        Assert.Contains("Warning DTA4001: Review", normal.Output);
+        Assert.Contains("Location unavailable:", verbose.Output);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_With638Warnings_WritesSixSummaries()
+    {
+        using TidyCommandTestContext invocation = new();
+        DependencyAnalysisResult analysis = invocation.CreateResult(AnalysisCompletion.Complete);
+        (string Id, int Count, int Projects)[] distribution =
+        [
+            ("CS8600", 9, 5), ("CS8601", 179, 7), ("CS8602", 312, 10),
+            ("CS8603", 76, 5), ("CS8625", 28, 7), ("CS8629", 34, 3)
+        ];
+        ProjectAnalysisResult[] projects = [.. Enumerable.Range(0, 21).Select(index =>
+            CreateProjectResult(Path.Combine(invocation.WorkingDirectory, $"P{index}.csproj"),
+                AnalysisCompletion.Complete, null) with
+            {
+                Diagnostics = [.. distribution.SelectMany(entry => Enumerable.Range(0, entry.Count)
+                    .Where(number => number % entry.Projects == index)
+                    .Select(number => new AnalysisDiagnostic("Compiler", entry.Id, AnalysisDiagnosticSeverity.Warning,
+                        $"Message {number}", Location: $"File.cs({number + 1},1)")))]
+            })];
+
+        CommandResult normal = await invocation.InvokeAsync(analysis with { Projects = projects });
+
+        Assert.Equal(638, projects.Sum(project => project.Diagnostics.Count));
+        Assert.Equal(distribution.Select(entry => $"Warning {entry.Id}: {entry.Count} occurrences across {entry.Projects} projects."),
+            normal.Output.Split(Environment.NewLine, StringSplitOptions.TrimEntries)
+                .Where(line => line.StartsWith("Warning ", StringComparison.Ordinal)));
+        Assert.DoesNotContain("Message ", normal.Output);
     }
 
     [Fact]

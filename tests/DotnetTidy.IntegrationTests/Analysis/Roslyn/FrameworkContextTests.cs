@@ -215,10 +215,12 @@ public sealed class FrameworkContextTests(ContractPackageFixture fixture) : ICla
             new Dictionary<string, string>
             {
                 ["Consumer.cs"] = """
+                    #warning shared
                     namespace MultiTargetConsumer;
                     internal sealed class Value
                     {
                     #if NET9_0
+                    #warning older
                         private readonly NetNineDependency.Marker _marker = new();
                     #else
                         private readonly NetTenDependency.Marker _marker = new();
@@ -234,6 +236,17 @@ public sealed class FrameworkContextTests(ContractPackageFixture fixture) : ICla
         ProjectUsageAnalysis analysis = await AssemblyUsageAnalyzer.AnalyzeAsync(
             evaluated,
             TestContext.Current.CancellationToken);
+
+        Assert.All(analysis.Frameworks, framework =>
+        {
+            AnalysisDiagnostic shared = Assert.Single(framework.Diagnostics,
+                item => item.Id == "CS1030" && item.Message.Contains("shared", StringComparison.Ordinal));
+            Assert.Equal(framework.TargetFramework, shared.TargetFramework);
+            Assert.EndsWith("Consumer.cs(1,10)", shared.Location);
+        });
+        AnalysisDiagnostic older = Assert.Single(analysis.Frameworks.SelectMany(item => item.Diagnostics),
+            item => item.Id == "CS1030" && item.Message.Contains("older", StringComparison.Ordinal));
+        Assert.Equal("net9.0", older.TargetFramework);
 
         Assert.Collection(
             analysis.Frameworks,
