@@ -214,13 +214,14 @@ public sealed class ToolingClassificationTests
         var evaluation = CreateEvaluation([CreatePackageReference("Root")]);
         var parent = CreateNode("Root", isDirect: true);
         var child = CreateNode("Child", isDirect: false);
-        var evidence = new DependencyParticipationEvidence(
-            discovered ? DependencyParticipationKind.SourceGenerator : DependencyParticipationKind.AnalyzerReference,
-            "analyzers/tool.dll", "Observed reference.");
+        var registration = new DependencyParticipationEvidence(
+            DependencyParticipationKind.AnalyzerReference, "analyzers/tool.dll", "Observed reference.");
+        var generator = new DependencyParticipationEvidence(
+            DependencyParticipationKind.SourceGenerator, registration.AssetPath, "Discovered generator.");
         var childUsage = CreateUsage(child,
             incomplete ? DependencyUsageStatus.Unknown : DependencyUsageStatus.NotApplicable) with
         {
-            ParticipationEvidence = [evidence]
+            ParticipationEvidence = discovered ? [registration, generator] : [registration]
         };
         var graph = CreateGraph(evaluation, [parent, child],
             [new DependencyEdge(parent.Id, child.Id, "[1.0.0, )")]);
@@ -230,9 +231,16 @@ public sealed class ToolingClassificationTests
 
         var result = Classify([evaluation], [graph], [usage]);
 
-        Assert.Equal(discovered && !incomplete ? DependencyClassification.Used :
-            DependencyClassification.PossiblyUnused, Assert.Single(result.Declarations).Classification);
+        var root = Assert.Single(result.Declarations);
+        bool hasWitness = discovered && !incomplete;
+        Assert.Equal(hasWitness ? DependencyClassification.Used :
+            DependencyClassification.PossiblyUnused, root.Classification);
+        Assert.Equal(hasWitness, root.Reasons.Any(reason =>
+            reason.Code == DependencyClassificationReasonCode.UsedTransitiveDependencyIsOnlyKnownPath));
         var tool = Assert.Single(result.Contexts, item => item.Id == child.Id);
+        Assert.Contains(tool.Reasons, reason =>
+            reason.Code == DependencyClassificationReasonCode.AnalyzerReferenceRegistered &&
+            reason.Kind == DependencyClassificationReasonKind.Informational);
         Assert.Equal(incomplete ? DependencyClassification.Unknown :
             discovered ? DependencyClassification.Used : DependencyClassification.PossiblyUnused,
             tool.Classification);
