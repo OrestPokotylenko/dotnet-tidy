@@ -4,4 +4,6 @@ internal sealed record ResolvedAssemblyReference(
     string Path,
     ResolvedAssemblyReferenceKind Kind,
     string? ProjectPath,
-    string? OriginalItemSpec);
+    string? OriginalItemSpec,
+    string? FrameworkReferenceName = null,
+    string? FrameworkReferenceVersion = null);

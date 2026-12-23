@@ -27,6 +27,9 @@ internal static class AssemblyDependencyMapper
             string,
             List<AssemblyOriginCandidate>>(StringComparer.Ordinal);
         List<AnalysisDiagnostic> diagnostics = [];
+        var identities = resolvedReferences.Conflicts?.Any(item => item.ItemType == "Reference") == true
+            ? new Dictionary<string, AssemblyName>(PathUtilities.Comparer)
+            : null;
 
         foreach (DependencyNode dependency in graph.Nodes.Values)
         {
@@ -39,6 +42,7 @@ internal static class AssemblyDependencyMapper
                     graph.PackageFolders,
                     pathCandidates,
                     identityCandidates,
+                    identities,
                     diagnostics);
             }
             else if (dependency.Type == DependencyType.Project &&
@@ -74,7 +78,7 @@ internal static class AssemblyDependencyMapper
                 continue;
             }
 
-            string? identity = TryGetIdentityKey(reference.Path);
+            string? identity = TryGetIdentityKey(reference.Path, identities);
             if (identity is not null)
             {
                 AddCandidate(
@@ -84,6 +88,7 @@ internal static class AssemblyDependencyMapper
             }
         }
 
+        var rejections = identities is null ? null : FindRejections(resolvedReferences, pathCandidates, ct);
         var mappings = new AssemblyDependencyMapping[
             assemblyUsage.Assemblies.Count];
 
@@ -121,7 +126,15 @@ internal static class AssemblyDependencyMapper
                         GetIdentityKey(assembly.Identity),
                         out var identityMatches))
                 {
-                    candidates.AddRange(identityMatches);
+                    // A rejected package cannot own a different physical reference by identity alone.
+                    foreach (var candidate in identityMatches)
+                    {
+                        if (candidate.Kind != AssemblyOriginKind.Package || candidate.AssetPath is null ||
+                            rejections?.ContainsKey(candidate.AssetPath) != true)
+                        {
+                            candidates.Add(candidate);
+                        }
+                    }
                 }
             }
 
@@ -184,6 +197,11 @@ internal static class AssemblyDependencyMapper
                 mappingDiagnostics);
         }
 
+        if (identities is not null && rejections is { Count: > 0 })
+        {
+            CorrelateSubstitutions(evaluation, resolvedReferences, pathCandidates, mappings, identities, rejections, ct);
+        }
+
         return new FrameworkAssemblyMappingAnalysis(
             evaluation.TargetFramework,
             evaluation.Configuration,
@@ -196,7 +214,117 @@ internal static class AssemblyDependencyMapper
             OrderDiagnostics([
                 .. diagnostics,
                 .. resolvedReferences.Diagnostics
-            ]));
+            ]),
+            rejections);
+    }
+
+    private static Dictionary<string, RejectedCompileAsset> FindRejections(
+        ReferenceResolutionAnalysis resolution,
+        Dictionary<string, List<AssemblyOriginCandidate>> packages,
+        CancellationToken ct)
+    {
+        var result = new Dictionary<string, RejectedCompileAsset>(PathUtilities.Comparer);
+        if (resolution.Status != AnalysisStatus.Success || resolution.Conflicts is null)
+        {
+            return result;
+        }
+
+        foreach (var rejected in resolution.Conflicts.Where(item => item.ItemType != "CopyLocal")
+                     .GroupBy(item => item.Path, PathUtilities.Comparer))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (rejected.ToArray() is [{ ItemType: "Reference", PackageId: { } id } conflict] &&
+                packages.TryGetValue(conflict.Path, out var owners) && owners is [var owner] &&
+                string.Equals(owner.DependencyId, id, StringComparison.OrdinalIgnoreCase) &&
+                (conflict.PackageVersion is null || conflict.PackageVersion == owner.DependencyVersion) &&
+                File.Exists(conflict.Path))
+            {
+                result[conflict.Path] = new(id, null);
+            }
+        }
+
+        return result;
+    }
+
+    private static void CorrelateSubstitutions(
+        EvaluatedTargetFramework evaluation,
+        ReferenceResolutionAnalysis resolution,
+        Dictionary<string, List<AssemblyOriginCandidate>> packages,
+        AssemblyDependencyMapping[] mappings,
+        Dictionary<string, AssemblyName> identities,
+        Dictionary<string, RejectedCompileAsset> rejections,
+        CancellationToken ct)
+    {
+        // The SDK records losers, not pairs. Require a single package input and a single
+        // framework selection in both MSBuild and Roslyn before describing substitution.
+        var conflicts = (resolution.Conflicts ?? []).Where(item => item.ItemType != "CopyLocal")
+            .ToLookup(item => Path.GetFileName(item.Path), StringComparer.OrdinalIgnoreCase);
+        var inputs = (resolution.CompileInputs ?? []).ToLookup(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
+        var selected = resolution.References.ToLookup(item => Path.GetFileName(item.Path), StringComparer.OrdinalIgnoreCase);
+        var observed = mappings.ToLookup(item => item.Assembly.Name, StringComparer.OrdinalIgnoreCase);
+        var restored = packages.Keys.ToLookup(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
+        HashSet<string> declared = new(StringComparer.OrdinalIgnoreCase);
+        foreach (AssemblyReference reference in evaluation.AssemblyReferences)
+        {
+            declared.Add(reference.Name.Split(',')[0].Trim());
+            declared.Add(ReferenceFileName(reference.Name));
+            if (reference.HintPath is not null)
+            {
+                declared.Add(ReferenceFileName(reference.HintPath));
+            }
+        }
+
+        foreach (var (path, rejection) in rejections)
+        {
+            ct.ThrowIfCancellationRequested();
+            string file = Path.GetFileName(path);
+            if (conflicts[file].Count() != 1 || restored[file].Count(File.Exists) != 1 ||
+                inputs[file].ToArray() is not [var input] || !PathUtilities.Comparer.Equals(input, path) ||
+                selected[file].ToArray() is not [
+                {
+                    Kind: ResolvedAssemblyReferenceKind.Framework,
+                    FrameworkReferenceName: { } framework,
+                    ProjectPath: null
+                } reference] ||
+                string.IsNullOrWhiteSpace(framework) ||
+                (reference.FrameworkReferenceVersion is { } version && !Version.TryParse(version, out _)))
+            {
+                continue;
+            }
+
+            if (!identities.TryGetValue(path, out var package) ||
+                !identities.TryGetValue(reference.Path, out var target) ||
+                package.Name is null || package.Version is null || target.Version is null ||
+                !CompatibleIdentities(file, package, target) ||
+                declared.Contains(package.Name) || declared.Contains(file) ||
+                observed[package.Name].ToArray() is not [
+                {
+                    Status: AssemblyMappingStatus.Mapped,
+                    Candidates: [{ Kind: AssemblyOriginKind.Framework }]
+                } mapping] ||
+                !PathUtilities.Comparer.Equals(mapping.Assembly.Path, reference.Path) ||
+                GetIdentityKey(mapping.Assembly.Identity) != GetIdentityKey(target))
+            {
+                continue;
+            }
+
+            rejections[path] = rejection with
+            {
+                Substitution = new FrameworkSubstitution(
+                    framework, reference.FrameworkReferenceVersion, reference.Path,
+                    package.Version.ToString(), target.Version.ToString())
+            };
+        }
+
+        static string ReferenceFileName(string path) => Path.GetFileName(path.Replace('\\', '/'));
+    }
+
+    private static bool CompatibleIdentities(string file, AssemblyName package, AssemblyName target)
+    {
+        return string.Equals(package.Name, Path.GetFileNameWithoutExtension(file), StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(package.Name, target.Name, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(package.CultureName, target.CultureName, StringComparison.OrdinalIgnoreCase) &&
+            (package.GetPublicKeyToken() ?? []).SequenceEqual(target.GetPublicKeyToken() ?? []);
     }
 
     private static void AddPackageCandidates(
@@ -204,6 +332,7 @@ internal static class AssemblyDependencyMapper
         IReadOnlyList<string> packageFolders,
         Dictionary<string, List<AssemblyOriginCandidate>> candidates,
         Dictionary<string, List<AssemblyOriginCandidate>> identityCandidates,
+        Dictionary<string, AssemblyName>? identities,
         List<AnalysisDiagnostic> diagnostics)
     {
         if (dependency.PackagePath is null)
@@ -243,7 +372,7 @@ internal static class AssemblyDependencyMapper
 
                 AddCandidate(candidates, assetPath, candidate);
 
-                string? identity = TryGetIdentityKey(assetPath);
+                string? identity = TryGetIdentityKey(assetPath, identities);
                 if (identity is not null)
                 {
                     AddCandidate(identityCandidates, identity, candidate);
@@ -274,11 +403,13 @@ internal static class AssemblyDependencyMapper
         }
     }
 
-    private static string? TryGetIdentityKey(string path)
+    private static string? TryGetIdentityKey(string path, Dictionary<string, AssemblyName>? identities)
     {
         try
         {
-            return GetIdentityKey(AssemblyName.GetAssemblyName(path));
+            AssemblyName identity = AssemblyName.GetAssemblyName(path);
+            identities?[path] = identity;
+            return GetIdentityKey(identity);
         }
         catch (BadImageFormatException)
         {
