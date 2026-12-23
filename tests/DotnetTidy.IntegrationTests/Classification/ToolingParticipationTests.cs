@@ -74,11 +74,30 @@ public sealed class ToolingParticipationTests
     {
         using TemporaryDotnetWorkspace workspace = new();
         const string Folder = "analyzers/dotnet/cs/";
+        const string AnalyzerMembers = """
+            public override System.Collections.Immutable.ImmutableArray<Microsoft.CodeAnalysis.DiagnosticDescriptor>
+                SupportedDiagnostics => [];
+            public override void Initialize(Microsoft.CodeAnalysis.Diagnostics.AnalysisContext context) =>
+                Observation.Record("analyzer-initialize");
+            """;
+        const string AnalyzerBase = $$"""
+            public abstract class CheckerBase : Microsoft.CodeAnalysis.Diagnostics.DiagnosticAnalyzer
+            {
+                {{AnalyzerMembers}}
+            }
+            """;
         byte[] helper = CompileTool("Support", """
             public static class Support { public static string Text => "public class Generated {}"; }
             """);
         byte[] generator = CompileTool("Producer", """
             using Microsoft.CodeAnalysis;
+            using Microsoft.CodeAnalysis.Diagnostics;
+            [DiagnosticAnalyzer(LanguageNames.CSharp)]
+            public sealed class Mixed : CheckerBase
+            {
+                public Mixed() => Observation.Record("mixed");
+            }
+
             [Generator(LanguageNames.CSharp)]
             public sealed class Producer : IIncrementalGenerator
             {
@@ -93,7 +112,7 @@ public sealed class ToolingParticipationTests
                     });
                 }
             }
-            """, helper);
+            """ + Environment.NewLine + AnalyzerBase, helper);
         PackTool(workspace, "Bundle", files: new Dictionary<string, byte[]>
         {
             [Folder + "Producer.dll"] = generator,
@@ -112,33 +131,61 @@ public sealed class ToolingParticipationTests
                 }
                 """)
         });
-        PackTool(workspace, "Checker", files: new Dictionary<string, byte[]>
+        // Keep each package independently classifiable while sharing one restore and baseline.
+        List<string> checkers = [];
+        void PackChecker(string name, string languages = "LanguageNames.CSharp",
+            string baseType = "CheckerBase", string constructor = "", byte[]? dependency = null)
         {
-            [Folder + "Checker.dll"] = CompileTool("Checker", """
-                using System.Collections.Immutable;
+            string source = $$"""
                 using Microsoft.CodeAnalysis;
                 using Microsoft.CodeAnalysis.Diagnostics;
-                [DiagnosticAnalyzer(LanguageNames.CSharp)]
-                public sealed class Checker : DiagnosticAnalyzer
+                [DiagnosticAnalyzer({{languages}})]
+                public sealed class Checker : {{baseType}}
                 {
-                    public Checker() => Observation.Record("analyzer");
-                    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
-                        ImmutableArray<DiagnosticDescriptor>.Empty;
-                    public override void Initialize(AnalysisContext context) { }
+                    public Checker()
+                    {
+                        Observation.Record("{{name}}");
+                        {{constructor}}
+                    }
+                    {{(baseType == "DiagnosticAnalyzer" ? AnalyzerMembers : "")}}
                 }
-                """)
-        });
+                internal static class Startup
+                {
+                    [System.Runtime.CompilerServices.ModuleInitializer]
+                    internal static void Start() => Observation.Record("{{name}}-module");
+                }
+                """;
+            if (dependency is null && baseType == "CheckerBase")
+            {
+                source += Environment.NewLine + AnalyzerBase;
+            }
 
-        TemporaryProject consumer = TemporaryProject.Create(workspace.RootPath, "Consumer", XDocument.Parse("""
+            PackTool(workspace, name, files: new Dictionary<string, byte[]>
+            {
+                [Folder + name + ".dll"] = CompileTool(name, source, dependency)
+            });
+            checkers.Add(name);
+        }
+
+        PackChecker("Checker", baseType: "DiagnosticAnalyzer");
+        PackChecker("Throwing", constructor: "throw new System.InvalidOperationException();");
+        PackChecker("Ordinary", baseType: "object");
+        PackChecker("ForeignChecker", "LanguageNames.VisualBasic");
+        PackChecker("Bilingual", "LanguageNames.VisualBasic, LanguageNames.CSharp");
+        // Only the fixture compiler gets this base assembly. Resolving the analyzer type would fail.
+        PackChecker("MissingBase", dependency: CompileTool("UnshippedBase", AnalyzerBase));
+
+        string[] packages = ["Bundle", "Other", .. checkers];
+        XDocument project = XDocument.Parse("""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup><TargetFramework>net10.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup>
-              <ItemGroup>
-                <PackageReference Include="Bundle" Version="1.0.0" PrivateAssets="all" />
-                <PackageReference Include="Other" Version="1.0.0" PrivateAssets="all" />
-                <PackageReference Include="Checker" Version="1.0.0" PrivateAssets="all" />
-              </ItemGroup>
             </Project>
-            """), new Dictionary<string, string> { ["Consumer.cs"] = "public class Consumer : Generated {}" });
+            """);
+        project.Root!.Add(new XElement("ItemGroup", packages.Select(id =>
+            new XElement("PackageReference", new XAttribute("Include", id),
+                new XAttribute("Version", "1.0.0"), new XAttribute("PrivateAssets", "all")))));
+        TemporaryProject consumer = TemporaryProject.Create(workspace.RootPath, "Consumer", project,
+            new Dictionary<string, string> { ["Consumer.cs"] = "public class Consumer : Generated {}" });
         // The reference-only run asks Roslyn for the consumer compilation, without
         // running DotnetTidy's discovery pass on the consumer's analyzer references.
         TemporaryProject wrapper = TemporaryProject.Create(workspace.RootPath, "Wrapper", XDocument.Parse("""
@@ -149,23 +196,54 @@ public sealed class ToolingParticipationTests
             """), new Dictionary<string, string> { ["Wrapper.cs"] = "public class Wrapper : Consumer {}" });
         await RestoreToolingAsync(workspace, consumer, wrapper);
         AssertWrapperReference(wrapper, consumer);
+        string hook = CreateLoadObserver(workspace, ["Producer", "Support", "Plain", "Foreign", .. checkers]);
+        // Load the actual restored image without resolving its missing base or executing its code.
+        // Keep this positive control out of both compilation processes.
+        string control = Directory.CreateDirectory(Path.Combine(workspace.RootPath, "control")).FullName;
+        var controlResult = await DotnetCommand.RunAsync(workspace.RootPath,
+            [typeof(TidyCommand).Assembly.Location, "--help"],
+            new Dictionary<string, string>(workspace.EnvironmentVariables)
+            {
+                ["DOTNET_STARTUP_HOOKS"] = hook,
+                ["TIDY_TEST_OBSERVATIONS"] = control,
+                ["TIDY_TEST_LOAD_CONTROL"] = Path.Combine(workspace.PackageCachePath,
+                    "missingbase", "1.0.0", Folder, "MissingBase.dll")
+            }, TestContext.Current.CancellationToken);
+        controlResult.EnsureSuccess();
+        Assert.Equal(["load-MissingBase"], Events(control));
+
         string baseline = Directory.CreateDirectory(Path.Combine(workspace.RootPath, "baseline")).FullName;
         string inspected = Directory.CreateDirectory(Path.Combine(workspace.RootPath, "inspected")).FullName;
-        (await AnalyzeToolingAsync(workspace, wrapper, baseline)).EnsureSuccess();
-        var result = await AnalyzeToolingAsync(workspace, consumer, inspected);
+        (await AnalyzeToolingAsync(workspace, wrapper, baseline, hook)).EnsureSuccess();
+        var result = await AnalyzeToolingAsync(workspace, consumer, inspected, hook);
         result.EnsureSuccess();
         string output = result.StandardOutput;
         string[] expected = Events(baseline);
         Assert.Contains("constructor", expected);
         Assert.Contains("initialize", expected);
         Assert.Contains("output", expected);
-        Assert.DoesNotContain("foreign", expected);
-        Assert.DoesNotContain("analyzer", expected);
+        Assert.Contains("load-Producer", expected);
+        Assert.Contains("load-Support", expected);
+        Assert.All(expected, name => Assert.True(name is "constructor" or "initialize" or "output" or
+            "load-Producer" or "load-Support", name));
         string[] actual = Events(inspected);
         Assert.True(expected.SequenceEqual(actual),
             $"Compilation [{string.Join(", ", expected)}], analysis [{string.Join(", ", actual)}]");
         Assert.Contains("Used Bundle", output);
-        Assert.Contains("Possibly unused Checker", output);
+        string[] details = [.. output.Split('\n').SkipWhile(line => line.Trim() != "Details").Skip(1)];
+        foreach (string package in checkers)
+        {
+            int header = Array.FindIndex(details, line =>
+                line.TrimEnd().EndsWith($"Possibly unused {package} 1.0.0", StringComparison.Ordinal));
+            Assert.True(header >= 0, $"Missing verbose declaration for {package}.");
+            string reasons = string.Join(" ", details.Skip(header + 1)
+                .TakeWhile(line => line.StartsWith("      ", StringComparison.Ordinal) && line.Trim() != "Contexts")
+                .Select(line => line.Trim()));
+            Assert.Contains("AnalyzerReferenceRegistered (Informational): " +
+                "The file was registered as a Roslyn analyzer reference. " +
+                $"Asset evidence (1): {Folder}{package}.dll", reasons);
+        }
+        Assert.DoesNotContain("DTU2014", output);
         Assert.Contains("Possibly unused Other", output);
         Assert.Contains("AnalyzerReferenceRegistered (Informational)", output);
         Assert.Contains(Folder + "Support.dll", output);
@@ -242,15 +320,49 @@ public sealed class ToolingParticipationTests
         await workspace.RestoreSuccessfullyAsync(Solution);
     }
 
+    private static string CreateLoadObserver(TemporaryDotnetWorkspace workspace, string[] fixtures)
+    {
+        // A runtime startup hook subscribes before the CLI enters Main, including in the wrapper run.
+        string path = Path.Combine(workspace.RootPath, "ToolingLoadObserver.dll");
+        File.WriteAllBytes(path, CompileTool("ToolingLoadObserver", $$"""
+            using System;
+            using System.IO;
+            using System.Reflection;
+            public static class StartupHook
+            {
+                public static void Initialize()
+                {
+                    // Do not instrument SDK or build host processes launched by the CLI.
+                    Environment.SetEnvironmentVariable("DOTNET_STARTUP_HOOKS", null);
+                    AppDomain.CurrentDomain.AssemblyLoad += (_, args) =>
+                    {
+                        string name = args.LoadedAssembly.GetName().Name;
+                        if (name is {{string.Join(" or ", fixtures.Select(name => $"\"{name}\""))}})
+                            Observation.Record("load-" + name);
+                    };
+                    string control = Environment.GetEnvironmentVariable("TIDY_TEST_LOAD_CONTROL");
+                    if (!string.IsNullOrEmpty(control))
+                        Assembly.Load(File.ReadAllBytes(control));
+                }
+            }
+            """));
+        return path;
+    }
+
     // Roslyn can keep generator DLLs mapped until process exit on Windows.
     private static Task<DotnetCommandResult> AnalyzeToolingAsync(
         TemporaryDotnetWorkspace workspace, TemporaryProject consumer,
-        string? observationDirectory = null, string option = "--verbose")
+        string? observationDirectory = null, string? hook = null, string option = "--verbose")
     {
         Dictionary<string, string> environment = new(workspace.EnvironmentVariables)
         {
-            ["TIDY_TEST_OBSERVATIONS"] = observationDirectory ?? string.Empty
+            ["TIDY_TEST_OBSERVATIONS"] = observationDirectory ?? string.Empty,
+            ["TIDY_TEST_LOAD_CONTROL"] = string.Empty
         };
+        if (hook is not null)
+        {
+            environment["DOTNET_STARTUP_HOOKS"] = hook;
+        }
         return DotnetCommand.RunAsync(workspace.RootPath,
             [typeof(TidyCommand).Assembly.Location, "--project",
                 Path.GetRelativePath(workspace.RootPath, consumer.ProjectPath), option],

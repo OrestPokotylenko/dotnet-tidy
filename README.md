@@ -105,9 +105,24 @@ of a direct declaration. DotnetTidy does not invoke load requests.
 Computed names, constrained assembly identities and ambiguous package ownership
 remain unresolved (`DTU2013`, `DTU2016` and `DTU2017`, respectively).
 
-Verbose output distinguishes analyzer file inventory, registered references and
-source generator discovery. Registration alone can include supporting libraries.
-DotnetTidy does not instantiate diagnostic analyzers to confirm their role.
+### Analyzers and build tooling
+
+Verbose output distinguishes analyzer files, references registered with Roslyn
+and source generators discovered for the project language. Neither file presence
+nor registration proves that a diagnostic analyzer participated. Registered
+files can include supporting libraries and analyzers for other languages.
+Without independent evidence of usage, a standalone diagnostic analyzer package
+may appear as `PossiblyUnused`. Review its diagnostic role before considering
+removal.
+
+The [analyzer discovery investigation](https://github.com/OrestPokotylenko/dotnet-tidy/issues/63)
+found that an analyzer can declare support for the project language even if
+a dependency is missing or its constructor throws. Asking Roslyn for analyzer
+instances can run constructors even when it returns no analyzers.
+DotnetTidy therefore avoids instantiating
+diagnostic analyzers solely for dependency discovery. Normal compilation can
+still run source generators.
+
 An import confirms evaluation, and generator discovery confirms availability.
 Neither proves execution or the necessity of a direct package declaration.
 
@@ -117,6 +132,14 @@ package. This requires complete analysis and consistent ownership across
 applicable contexts. Ambiguous ownership is reported as `DTU2015`. Individual
 framework results describe only their own evaluations. IDE-only tooling and
 test runner discovery can remain invisible to this analysis.
+
+The [future removal policy](https://github.com/OrestPokotylenko/dotnet-tidy/issues/69)
+must assess evidence of usage and blockers to removal independently. Registration
+alone cannot establish usage of a direct dependency, even if it provides the
+only path to a transitive analyzer. Unresolved tooling responsibilities must
+block automatic removal. Eligibility must account for all affected transitive
+tooling assets across every relevant evaluation context. A successful build
+alone cannot establish that removal preserves diagnostic behavior.
 
 ## Check mode and exit codes
 
