@@ -63,14 +63,25 @@ internal static class ResolvedAssemblyReferenceReader
                     PathUtilities.Normalize(path),
                     GetReferenceKind(item, declaredReferences),
                     GetOptionalMetadata(item, "MSBuildSourceProjectFile"),
-                    GetOptionalMetadata(item, "OriginalItemSpec")));
+                    GetOptionalMetadata(item, "OriginalItemSpec"),
+                    GetOptionalMetadata(item, "FrameworkReferenceName"),
+                    GetOptionalMetadata(item, "FrameworkReferenceVersion")));
             }
 
+            ReferenceConflict[] conflicts = ReadConflicts(result.ProjectStateAfterBuild,
+                Path.GetDirectoryName(Path.GetFullPath(projectPath))!, ct);
             return CreateResult(
                 evaluation,
                 AnalysisStatus.Success,
                 references,
-                diagnostics);
+                diagnostics) with
+            {
+                Conflicts = conflicts,
+                CompileInputs = conflicts.Any(item => item.ItemType == "Reference")
+                    ? [.. result.ProjectStateAfterBuild.GetItems("ResolvedCompileFileDefinitions")
+                        .Select(item => item.EvaluatedInclude)]
+                    : []
+            };
         }
         catch (OperationCanceledException)
         {
@@ -90,6 +101,36 @@ internal static class ResolvedAssemblyReferenceReader
                 references,
                 diagnostics);
         }
+    }
+
+    private static ReferenceConflict[] ReadConflicts(
+        ProjectInstance project,
+        string projectDirectory,
+        CancellationToken ct)
+    {
+        List<ReferenceConflict> conflicts = [];
+        foreach (ProjectItemInstance item in project.GetItems("_ConflictPackageFiles"))
+        {
+            ct.ThrowIfCancellationRequested();
+            string itemType = item.GetMetadataValue("ConflictItemType");
+            try
+            {
+                string path = GetOptionalMetadata(item, "FullPath") ?? item.EvaluatedInclude;
+                conflicts.Add(new ReferenceConflict(
+                    PathUtilities.Normalize(path, projectDirectory),
+                    GetOptionalMetadata(item, "NuGetPackageId"),
+                    GetOptionalMetadata(item, "NuGetPackageVersion"),
+                    itemType));
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException or InvalidOperationException)
+            {
+                // A malformed competitor can block a unique match, but cannot prove rejection.
+                string file = Path.GetFileName(item.EvaluatedInclude.Replace('\\', '/'));
+                conflicts.Add(new ReferenceConflict(file, null, null, itemType));
+            }
+        }
+
+        return [.. conflicts.Distinct().OrderBy(item => item.Path, StringComparer.Ordinal)];
     }
 
     private static async Task<BuildResult> ExecuteResolveReferencesAsync(

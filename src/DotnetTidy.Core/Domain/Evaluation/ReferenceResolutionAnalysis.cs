@@ -9,4 +9,12 @@ internal sealed record ReferenceResolutionAnalysis(
     string? RuntimeIdentifier,
     AnalysisStatus Status,
     IReadOnlyList<ResolvedAssemblyReference> References,
-    IReadOnlyList<AnalysisDiagnostic> Diagnostics);
+    IReadOnlyList<AnalysisDiagnostic> Diagnostics,
+    IReadOnlyList<ReferenceConflict>? Conflicts = null,
+    IReadOnlyList<string>? CompileInputs = null);
+
+internal sealed record ReferenceConflict(
+    string Path,
+    string? PackageId,
+    string? PackageVersion,
+    string ItemType);
