@@ -8,8 +8,30 @@ namespace DotnetTidy.Core.Tests.Analysis;
 public sealed class CompileAssetConflictTests
 {
     [Theory]
+    [InlineData("referenceOnly")]
+    [InlineData("referenceCopyLocal")]
+    [InlineData("referenceRuntime")]
+    [InlineData("referenceRuntimeCopyLocal")]
+    [InlineData("otherRuntimePath")]
+    public void Aggregate_OnlyCompileConflictsDetermineSubstitution(string scenario)
+    {
+        var result = Analyze(scenario);
+        Assert.Equal(DependencyUsageStatus.Unknown, result.Status);
+        Assert.Empty(result.Assemblies);
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal("DTU2018", diagnostic.Id);
+        Assert.Contains("MSBuild rejected compile asset", diagnostic.Message);
+        Assert.Contains("Example.Framework", diagnostic.Message);
+    }
+
+    [Theory]
     [InlineData("missing")]
     [InlineData("CopyLocal")]
+    [InlineData("Runtime")]
+    [InlineData("runtimeCopyLocal")]
+    [InlineData("missingType")]
+    [InlineData("unknownType")]
+    [InlineData("contradictoryVersion")]
     [InlineData("unsupported")]
     [InlineData("wrongPackage")]
     [InlineData("wrongVersion")]
@@ -39,9 +61,12 @@ public sealed class CompileAssetConflictTests
     [InlineData("roslynMismatch")]
     [InlineData("otherInput")]
     [InlineData("otherConflict")]
+    [InlineData("otherPackage")]
     [InlineData("otherSelection")]
     [InlineData("noInputs")]
     [InlineData("noFramework")]
+    [InlineData("runtimeNoFramework")]
+    [InlineData("runtimeRoslynMismatch")]
     [InlineData("malformedVersion")]
     [InlineData("explicitReference")]
     [InlineData("mismatchedIdentity")]
@@ -84,6 +109,10 @@ public sealed class CompileAssetConflictTests
         Assert.Contains("Missing.dll", incomplete.Message);
         Assert.Contains("Other.dll", incomplete.Message);
         Assert.Equal(DependencyUsageStatus.Used, Analyze("used").Status);
+        var used = Analyze("runtimeUsed");
+        Assert.Equal(DependencyUsageStatus.Used, used.Status);
+        Assert.Equal("DTU2002", Assert.Single(used.Diagnostics).Id);
+        Assert.Equal("Other", Assert.Single(used.Assemblies).Assembly.Name);
     }
 
     private static DependencyUsage Analyze(string scenario)
@@ -101,7 +130,8 @@ public sealed class CompileAssetConflictTests
         string other = Path.Combine("other", file);
         List<string> assets = ["ref/net10.0/" + file];
         List<AssemblyUsage> assemblies = [new(assembly.FullName!, assembly.GetName().Name!,
-            assembly.GetName().Version!.ToString(), scenario is "roslynMismatch" or "ambiguousWithoutRejection" ? other : assembly.Location,
+            assembly.GetName().Version!.ToString(),
+            scenario is "roslynMismatch" or "runtimeRoslynMismatch" or "ambiguousWithoutRejection" ? other : assembly.Location,
             null, scenario != "noSelectionUnused")];
         if (scenario == "selectedRejectedPath")
         {
@@ -113,12 +143,12 @@ public sealed class CompileAssetConflictTests
             File.Copy(typeof(object).Assembly.Location, path, overwrite: true);
         }
 
-        if (scenario is "mixed" or "used")
+        if (scenario is "mixed" or "used" or "runtimeUsed")
         {
             assets.Add("ref/net10.0/Other.dll");
             assets.Add("ref/net10.0/Missing.dll");
             string additional = packages.CreateAsset("fixture", "Other.dll");
-            if (scenario == "used")
+            if (scenario is "used" or "runtimeUsed")
             {
                 assemblies.Add(CreateAssembly("Other", additional, true));
             }
@@ -137,6 +167,12 @@ public sealed class CompileAssetConflictTests
         var fixture = CreatePackage("Fixture", "fixture/1.0.0", assets);
         var graph = packages.CreateGraph([fixture]);
         string selectedPath = assembly.Location;
+        if (scenario == "otherPackage")
+        {
+            File.Copy(assembly.Location, packages.CreateAsset("other", file), overwrite: true);
+            graph = packages.CreateGraph([fixture, CreatePackage("Other", "other/1.0.0", assets)]);
+        }
+
         if (scenario == "packageWinner")
         {
             selectedPath = packages.CreateAsset("winner", file);
@@ -145,6 +181,8 @@ public sealed class CompileAssetConflictTests
             graph = packages.CreateGraph([fixture, CreatePackage("Winner", "winner/1.0.0", assets)]);
         }
         var rejection = new ReferenceConflict(path, "Fixture", "1.0.0", "Reference");
+        var runtime = rejection with { ItemType = "Runtime" };
+        var copyLocal = rejection with { ItemType = "CopyLocal" };
         var framework = new ResolvedAssemblyReference(selectedPath,
             ResolvedAssemblyReferenceKind.Framework, null, null, "Example.Framework");
         var references = CreateReferences() with
@@ -153,13 +191,21 @@ public sealed class CompileAssetConflictTests
             {
                 "missing" or "ambiguousWithoutRejection" => null,
                 "incompleteCompetitor" => [rejection, new ReferenceConflict(other, null, null, "")],
-                "CopyLocal" or "unsupported" => [rejection with { ItemType = scenario }],
+                "referenceOnly" => [rejection],
+                "referenceRuntime" or "runtimeNoFramework" or "runtimeRoslynMismatch" or "runtimeUsed" => [rejection, runtime],
+                "referenceRuntimeCopyLocal" => [rejection, runtime, copyLocal],
+                "otherRuntimePath" => [rejection, runtime with { Path = other }],
+                "runtimeCopyLocal" => [runtime, copyLocal],
+                "Runtime" or "CopyLocal" or "unsupported" => [rejection with { ItemType = scenario }],
+                "missingType" => [rejection, runtime, rejection with { ItemType = "" }],
+                "unknownType" => [rejection, runtime, rejection with { ItemType = "Future" }],
+                "contradictoryVersion" => [rejection, rejection with { PackageVersion = "1.1.0" }],
                 "wrongPackage" => [rejection with { PackageId = "Other" }],
                 "wrongVersion" => [rejection with { PackageVersion = "1.1.0" }],
                 "wrongPath" => [rejection with { Path = other }],
                 "contradiction" => [rejection, rejection with { PackageId = "Other" }],
                 "otherConflict" => [rejection, rejection with { Path = other }],
-                _ => [rejection, rejection with { ItemType = "CopyLocal" }]
+                _ => [rejection, copyLocal]
             },
             CompileInputs = scenario switch
             {
@@ -172,7 +218,7 @@ public sealed class CompileAssetConflictTests
                 "noSelectionUsed" or "noSelectionUnused" or "selectedRejectedPath" => [],
                 "otherSelection" => [framework, framework with { Path = other }],
                 "malformedVersion" => [framework with { FrameworkReferenceVersion = "bad-version" }],
-                "noFramework" => [framework with { FrameworkReferenceName = null }],
+                "noFramework" or "runtimeNoFramework" => [framework with { FrameworkReferenceName = null }],
                 "packageWinner" => [framework with { Kind = ResolvedAssemblyReferenceKind.Unknown }],
                 _ => [framework]
             }
@@ -205,6 +251,13 @@ public sealed class CompileAssetConflictTests
         var result = DependencyUsageAnalyzer.Analyze(new EvaluatedProject("Fixture.csproj", [evaluation]),
             [graph], new ProjectUsageAnalysis("Fixture.csproj", [usage]), contexts, ct);
         var frameworkUsage = Assert.Single(result.Frameworks);
+        if (scenario == "runtimeRoslynMismatch")
+        {
+            var mapping = Assert.Single(frameworkUsage.AssemblyMappings);
+            Assert.Equal(AssemblyMappingStatus.Mapped, mapping.Status);
+            Assert.Equal(AssemblyOriginKind.Framework, Assert.Single(mapping.Candidates).Kind);
+        }
+
         if (scenario == "selectedRejectedPath")
         {
             Assert.Equal("Fixture", Assert.Single(Assert.Single(frameworkUsage.AssemblyMappings).Candidates).DependencyId);

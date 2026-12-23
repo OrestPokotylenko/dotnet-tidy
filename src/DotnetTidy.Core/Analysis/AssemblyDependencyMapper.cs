@@ -218,6 +218,10 @@ internal static class AssemblyDependencyMapper
             rejections);
     }
 
+    // Unknown roles can still obscure a competing compile reference.
+    private static bool IsPotentialCompileConflict(ReferenceConflict conflict) =>
+        conflict.ItemType is not ("CopyLocal" or "Runtime");
+
     private static Dictionary<string, RejectedCompileAsset> FindRejections(
         ReferenceResolutionAnalysis resolution,
         Dictionary<string, List<AssemblyOriginCandidate>> packages,
@@ -229,7 +233,7 @@ internal static class AssemblyDependencyMapper
             return result;
         }
 
-        foreach (var rejected in resolution.Conflicts.Where(item => item.ItemType != "CopyLocal")
+        foreach (var rejected in resolution.Conflicts.Where(IsPotentialCompileConflict)
                      .GroupBy(item => item.Path, PathUtilities.Comparer))
         {
             ct.ThrowIfCancellationRequested();
@@ -257,7 +261,7 @@ internal static class AssemblyDependencyMapper
     {
         // The SDK records losers, not pairs. Require a single package input and a single
         // framework selection in both MSBuild and Roslyn before describing substitution.
-        var conflicts = (resolution.Conflicts ?? []).Where(item => item.ItemType != "CopyLocal")
+        var conflicts = (resolution.Conflicts ?? []).Where(IsPotentialCompileConflict)
             .ToLookup(item => Path.GetFileName(item.Path), StringComparer.OrdinalIgnoreCase);
         var inputs = (resolution.CompileInputs ?? []).ToLookup(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
         var selected = resolution.References.ToLookup(item => Path.GetFileName(item.Path), StringComparer.OrdinalIgnoreCase);
