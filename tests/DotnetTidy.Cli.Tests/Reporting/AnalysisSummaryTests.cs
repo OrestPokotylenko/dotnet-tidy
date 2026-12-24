@@ -42,9 +42,10 @@ public sealed class AnalysisSummaryTests
         using TidyCommandTestContext invocation = new();
         CommandResult report = await invocation.InvokeAsync(invocation.CreateResult(AnalysisCompletion.Complete));
 
-        Assert.StartsWith("0.1.0-alpha.", AnalysisReporter.GetVersion());
-        Assert.Equal(ThisAssembly.NuGetPackageVersion, AnalysisReporter.GetVersion());
-        Assert.Contains($"DotnetTidy {AnalysisReporter.GetVersion()}", report.Output);
+        string expectedVersion = ThisAssembly.NuGetPackageVersion;
+        Assert.False(string.IsNullOrWhiteSpace(expectedVersion));
+        Assert.Equal(expectedVersion, AnalysisReporter.GetVersion());
+        Assert.StartsWith($"DotnetTidy {expectedVersion}{Environment.NewLine}", report.Output);
     }
 
     [Fact]
