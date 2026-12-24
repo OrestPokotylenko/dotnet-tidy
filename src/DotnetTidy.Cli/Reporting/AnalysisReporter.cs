@@ -615,7 +615,11 @@ internal static class AnalysisReporter
 
                 foreach (var values in evidence.GroupBy(item => item.Value, StringComparer.Ordinal))
                 {
-                    WriteIndented(console, 12, Markup.Escape(FormatPathForDisplay(values.Key, workingDirectory)));
+                    string display = reason.Code is DependencyClassificationReasonCode.AdditionalPackageFiles or
+                        DependencyClassificationReasonCode.UnsupportedPackageFilePath
+                        ? EscapeRuntimeControls(values.Key)
+                        : FormatPathForDisplay(values.Key, workingDirectory);
+                    WriteIndented(console, 12, Markup.Escape(display));
                     if (evidenceGroup.Key == "Assembly" && values.Count() > 1)
                     {
                         // Sort after relativizing so drive letters and Unix roots cannot change display order.

@@ -96,19 +96,7 @@ internal static class DependencyGraphBuilder
                 ? GetProjectPath(resolvedLibrary, projectDirectory)
                 : null;
 
-            nodes.Add(
-                id,
-                new DependencyNode(
-                    Id: id,
-                    Version: version,
-                    Type: type,
-                    IsDirectDependency: isDirectDependency,
-                    PackagePath: type == DependencyType.Package
-                        ? resolvedLibrary?.Path
-                        : null,
-                    ProjectPath: projectPath,
-                    Assets: assets));
-
+            List<string>? omitted = null;
             foreach (PackageDependency dependency in library.Dependencies)
             {
                 // NuGet can retain a package's declared dependency after the
@@ -124,6 +112,7 @@ internal static class DependencyGraphBuilder
                             $"Dependency '{id}' references missing dependency '{dependency.Id}'.");
                     }
 
+                    (omitted ??= []).Add(dependency.Id);
                     continue;
                 }
 
@@ -133,6 +122,21 @@ internal static class DependencyGraphBuilder
                     RequestedVersionRange:
                         dependency.VersionRange.ToNormalizedString()));
             }
+
+            nodes.Add(
+                id,
+                new DependencyNode(
+                    Id: id,
+                    Version: version,
+                    Type: type,
+                    IsDirectDependency: isDirectDependency,
+                    PackagePath: type == DependencyType.Package
+                        ? resolvedLibrary?.Path
+                        : null,
+                    ProjectPath: projectPath,
+                    Assets: assets,
+                    OmittedDependencyIds: omitted is null ? [] :
+                        [.. omitted.Order(StringComparer.Ordinal).Distinct(StringComparer.OrdinalIgnoreCase)]));
         }
 
         ValidateGraph(nodes, edges);

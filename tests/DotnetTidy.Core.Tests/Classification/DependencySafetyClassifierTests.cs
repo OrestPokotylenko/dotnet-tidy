@@ -9,6 +9,81 @@ namespace DotnetTidy.Core.Tests.Classification;
 
 public sealed class DependencySafetyClassifierTests
 {
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData("/absolute/file")]
+    [InlineData("C:/absolute/file")]
+    [InlineData("C:relative")]
+    [InlineData(@"\\server\share\file")]
+    [InlineData("/bad\0file")]
+    [InlineData("bad\nfile")]
+    [InlineData("\u001b[31m")]
+    [InlineData("dir/../file")]
+    [InlineData("./file")]
+    [InlineData("dir//file")]
+    [InlineData(@"ref\net10.0\Example.dll")]
+    public void Classify_UnsupportedInventoryCannotHideAdditionalFiles(string invalid)
+    {
+        var evaluation = CreateEvaluation([CreatePackageReference("Example")]);
+        var original = CreateNode("Example", isDirect: true);
+        string[] files = [invalid, "tools/z.dat", "tools/[a].dat", invalid, original.Assets.Compile[0]];
+        foreach (string[] order in new[] { files, files.Reverse().ToArray() })
+        {
+            var node = original with { Assets = original.Assets with { RestoredPackageFiles = order } };
+            var result = Classify([evaluation], [CreateGraph(evaluation, [node])],
+                [CreateFrameworkUsage(evaluation, [CreateUsage(node, DependencyUsageStatus.NotUsed)])]);
+            Assert.Empty(result.Diagnostics);
+            var declaration = Assert.Single(result.Declarations);
+            Assert.Equal(DependencyClassification.PossiblyUnused, declaration.Classification);
+            Assert.True(declaration.IsModificationAllowed);
+            var malformed = Assert.Single(declaration.Reasons, reason =>
+                reason.Code == DependencyClassificationReasonCode.UnsupportedPackageFilePath);
+            Assert.Equal(DependencyClassificationReasonKind.Blocking, malformed.Kind);
+            Assert.Equal(string.IsNullOrWhiteSpace(invalid) ? "<empty or whitespace-only entry>" : invalid,
+                Assert.Single(malformed.Evidence).Value);
+            var additional = Assert.Single(declaration.Reasons, reason =>
+                reason.Code == DependencyClassificationReasonCode.AdditionalPackageFiles);
+            Assert.Equal("tools/[a].dat", Assert.Single(additional.Evidence).Value);
+            Assert.Contains(invalid, node.Assets.RestoredPackageFiles!);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Classify_RestoreBlockersPreserveCompileNonUse(bool hasFiles)
+    {
+        var evaluation = CreateEvaluation([CreatePackageReference("Example")]);
+        var node = CreateNode("Example", isDirect: true);
+        node = node with
+        {
+            Assets = node.Assets with
+            {
+                RestoredPackageFiles = hasFiles ? ["z.dat", "ref/net10.0/Example.dll", "a.dat"] : null
+            }
+        };
+        var result = Classify([evaluation], [CreateGraph(evaluation, [node])],
+            [CreateFrameworkUsage(evaluation, [CreateUsage(node, DependencyUsageStatus.NotUsed)])]);
+
+        var declaration = Assert.Single(result.Declarations);
+        Assert.Equal(DependencyClassification.PossiblyUnused, declaration.Classification);
+        Assert.True(declaration.IsModificationAllowed);
+        Assert.Contains(declaration.Reasons, reason => reason.Code == DependencyClassificationReasonCode.NoCompileTimeAssemblyUsed);
+        var expected = hasFiles ? DependencyClassificationReasonCode.AdditionalPackageFiles
+            : DependencyClassificationReasonCode.RestoredPackageFilesUnavailable;
+        var blocker = Assert.Single(declaration.Reasons, reason => reason.Code == expected);
+        Assert.Equal(DependencyClassificationReasonKind.Blocking, blocker.Kind);
+        if (hasFiles)
+        {
+            Assert.Equal("a.dat", Assert.Single(blocker.Evidence).Value);
+        }
+        else
+        {
+            Assert.Empty(blocker.Evidence);
+        }
+    }
+
     [Fact]
     public void Classify_WithReliablePositiveFromIncompleteAnalysis_ReturnsUsed()
     {

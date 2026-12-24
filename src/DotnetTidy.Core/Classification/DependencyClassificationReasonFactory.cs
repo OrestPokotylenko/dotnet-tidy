@@ -167,6 +167,114 @@ internal static class DependencyClassificationReasonFactory
         }
     }
 
+    public static void AddRestoreEvidence(
+        DependencyNode node,
+        List<DependencyClassificationReason> reasons)
+    {
+        if (node.OmittedDependencyIds is { Count: > 0 } omitted)
+        {
+            reasons.Add(Create(
+                DependencyClassificationReasonCode.DependencyOmittedFromTarget,
+                DependencyClassificationReasonKind.Blocking,
+                "Restore lists dependencies without resolved nodes in this target.",
+                omitted.Select(id => new DependencyClassificationEvidence("Dependency", id))));
+        }
+
+        DependencyAssets assets = node.Assets;
+        if (node.Type != DependencyType.Package || !assets.HasLibraryInventory)
+        {
+            return;
+        }
+
+        if (assets.RestoredPackageFiles is not { Count: > 0 } files)
+        {
+            reasons.Add(Create(
+                DependencyClassificationReasonCode.RestoredPackageFilesUnavailable,
+                DependencyClassificationReasonKind.Blocking,
+                "The restored package entry has no file list to compare with target assets."));
+            return;
+        }
+
+        // Compare exact inventory paths. Skip NuGet bookkeeping and give one stable
+        // example without inferring why a file was omitted or whether it is used.
+        HashSet<string> accountedFor = new(StringComparer.Ordinal)
+        {
+            ".nupkg.metadata",
+            ".signature.p7s",
+            $"{node.Id.ToLowerInvariant()}.nuspec",
+            $"{node.Id.ToLowerInvariant()}.{node.Version.ToLowerInvariant()}.nupkg.sha512"
+        };
+        accountedFor.UnionWith(assets.Compile);
+        accountedFor.UnionWith(assets.Runtime);
+        accountedFor.UnionWith(assets.Native);
+        accountedFor.UnionWith(assets.Build);
+        accountedFor.UnionWith(assets.BuildTransitive);
+        accountedFor.UnionWith(assets.BuildMultiTargeting);
+        accountedFor.UnionWith(assets.Analyzers);
+        accountedFor.UnionWith(assets.ContentFiles);
+        accountedFor.UnionWith(assets.Resources);
+        accountedFor.UnionWith(assets.Tools);
+        accountedFor.UnionWith(assets.RuntimeTargets.Select(target => target.Path));
+        string? example = null;
+        string? unsupported = null;
+        foreach (string path in files)
+        {
+            if (!IsPackageRelativePath(path))
+            {
+                if (unsupported is null || string.CompareOrdinal(path, unsupported) < 0)
+                {
+                    unsupported = path;
+                }
+            }
+            else if (!accountedFor.Contains(path) && (example is null || string.CompareOrdinal(path, example) < 0))
+            {
+                example = path;
+            }
+        }
+
+        if (unsupported is not null)
+        {
+            string value = string.IsNullOrWhiteSpace(unsupported) ? "<empty or whitespace-only entry>" : unsupported;
+            reasons.Add(Create(
+                DependencyClassificationReasonCode.UnsupportedPackageFilePath,
+                DependencyClassificationReasonKind.Blocking,
+                "The restored inventory contains an unsupported package-relative path.",
+                [new DependencyClassificationEvidence("Example entry", value)]));
+        }
+
+        if (example is not null)
+        {
+            reasons.Add(Create(
+                DependencyClassificationReasonCode.AdditionalPackageFiles,
+                DependencyClassificationReasonKind.Blocking,
+                "The restored package lists files outside the asset groups analyzed for this target.",
+                [new DependencyClassificationEvidence("Example file", example)]));
+        }
+    }
+
+    private static bool IsPackageRelativePath(string path)
+    {
+        // NuGet inventory names use forward slashes regardless of the host OS.
+        foreach (char character in path)
+        {
+            if (char.IsControl(character) || character is '\\' or ':' or '\u2028' or '\u2029')
+            {
+                return false;
+            }
+        }
+
+        foreach (Range range in path.AsSpan().Split('/'))
+        {
+            ReadOnlySpan<char> segment = path.AsSpan(range);
+            if (segment.IsWhiteSpace() || segment is "." or "..")
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public static void AddAssetReasons(
         DependencyAssets assets,
         List<DependencyClassificationReason> reasons)

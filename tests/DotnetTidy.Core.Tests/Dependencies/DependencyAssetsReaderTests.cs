@@ -1,5 +1,8 @@
+using DotnetTidy.Core.Classification;
 using DotnetTidy.Core.Dependencies;
+using DotnetTidy.Core.Domain.Classification;
 using DotnetTidy.Core.Domain.Dependencies;
+using DotnetTidy.Core.Tests.Classification;
 using DotnetTidy.Core.Tests.Evaluation;
 using NuGet.ProjectModel;
 
@@ -8,6 +11,41 @@ namespace DotnetTidy.Core.Tests.Dependencies;
 [Collection(MSBuildEvaluationCollectionDefinition.Name)]
 public sealed class DependencyAssetsReaderTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("tools/Example.tlb")]
+    [InlineData("tools/.signature.p7s")]
+    [InlineData("custom.p7s")]
+    [InlineData(".SIGNATURE.p7s")]
+    [InlineData("ref/net10.0/example.dll")]
+    public void Read_SignedInventoryPreservesExactPackagePaths(string? extra)
+    {
+        const string Compile = "ref/net10.0/Example.dll";
+        string[] files = extra is null ? [Compile, ".signature.p7s"] : [Compile, ".signature.p7s", extra, extra];
+        foreach (string[] order in new[] { files, files.Reverse().ToArray() })
+        {
+            var library = new LockFileLibrary { Files = [.. order] };
+            var target = new LockFileTargetLibrary { Type = "package", CompileTimeAssemblies = [new LockFileItem(Compile)] };
+            var assets = DependencyAssetsReader.Read(target, library);
+            library.Files.Clear();
+            Assert.Equal(order, assets.RestoredPackageFiles);
+
+            var node = ClassificationTestData.CreateNode("Example", true) with { Assets = assets };
+            List<DependencyClassificationReason> reasons = [];
+            DependencyClassificationReasonFactory.AddRestoreEvidence(node, reasons);
+            if (extra is null)
+            {
+                Assert.Empty(reasons);
+            }
+            else
+            {
+                var reason = Assert.Single(reasons);
+                Assert.Equal(DependencyClassificationReasonCode.AdditionalPackageFiles, reason.Code);
+                Assert.Equal(extra, Assert.Single(reason.Evidence).Value);
+            }
+        }
+    }
+
     [Fact]
     public void Read_WithAllAssetKinds_ClassifiesAssetsAndSkipsPlaceholders()
     {
