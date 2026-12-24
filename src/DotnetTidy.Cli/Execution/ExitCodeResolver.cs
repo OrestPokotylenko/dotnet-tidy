@@ -16,9 +16,14 @@ internal static class ExitCodeResolver
             return ExitCodes.IncompleteAnalysis;
         }
 
+        if (!result.Exclusions.IsValid)
+        {
+            return ExitCodes.InvalidUsageOrTarget;
+        }
+
         AnalysisSummary summary = AnalysisSummary.Create(result);
 
-        return mode == ExecutionMode.Check && summary.SafeToRemove > 0
+        return mode == ExecutionMode.Check && summary.ActionableSafeToRemove > 0
             ? ExitCodes.CheckFailed
             : ExitCodes.Success;
     }

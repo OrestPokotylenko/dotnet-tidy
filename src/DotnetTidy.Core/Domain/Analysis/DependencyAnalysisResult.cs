@@ -1,4 +1,5 @@
 using DotnetTidy.Core.Domain.Discovery;
+using DotnetTidy.Core.Domain.Exclusions;
 
 namespace DotnetTidy.Core.Domain.Analysis;
 
@@ -9,6 +10,8 @@ internal sealed record DependencyAnalysisResult(
     IReadOnlyList<ProjectAnalysisResult> Projects,
     IReadOnlyList<AnalysisDiagnostic> Diagnostics)
 {
+    public DependencyExclusionResult Exclusions { get; init; } = DependencyExclusionResult.Empty;
+
     public static AnalysisCompletion CalculateCompletion(
         IReadOnlyList<ProjectAnalysisResult> projects)
     {

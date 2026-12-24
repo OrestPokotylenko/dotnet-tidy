@@ -11,7 +11,10 @@ internal sealed record AnalysisSummary(
     int SafeToRemove,
     int PossiblyUnused,
     int Unknown,
-    int Ignored)
+    int Ignored,
+    int Excluded,
+    int ActionableSafeToRemove,
+    int VisiblePossiblyUnused)
 {
     public static AnalysisSummary Create(DependencyAnalysisResult result)
     {
@@ -30,7 +33,12 @@ internal sealed record AnalysisSummary(
             Count(declarations, DependencyClassification.SafeToRemove),
             Count(declarations, DependencyClassification.PossiblyUnused),
             Count(declarations, DependencyClassification.Unknown),
-            Count(declarations, DependencyClassification.Ignored));
+            Count(declarations, DependencyClassification.Ignored),
+            declarations.Count(item => result.Exclusions.Match(item)?.IsExclusion == true),
+            declarations.Count(item => item.Classification == DependencyClassification.SafeToRemove &&
+                result.Exclusions.AllowsConsideration(item)),
+            declarations.Count(item => item.Classification == DependencyClassification.PossiblyUnused &&
+                result.Exclusions.AllowsConsideration(item)));
     }
 
     private static int Count(
