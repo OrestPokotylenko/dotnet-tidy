@@ -141,25 +141,92 @@ block automatic removal. Eligibility must account for all affected transitive
 tooling assets across every relevant evaluation context. A successful build
 alone cannot establish that removal preserves diagnostic behavior.
 
+## Protecting packages with `.tidyignore`
+
+Place an optional `.tidyignore` beside the selected `.sln`, `.slnx` or
+`.csproj`. Automatic discovery and explicit paths use the same rule, even
+when you start the command elsewhere. A solution's file applies to every
+project it analyzes, including projects outside its directory. Running a
+project on its own uses only the file beside that project. DotnetTidy
+doesn't search parent directories or merge nested files.
+
+```text
+# Keep a specific dependency
+Azure.Identity
+
+# Protect a family of packages
+Company.*
+Vendor.Module?
+
+# Return this package to normal consideration
+!Company.Module.Core
+```
+
+Rules match entire NuGet package IDs using ordinal case-insensitive comparison.
+They apply to direct, transitive and centrally managed packages across all
+analyzed contexts. Project and assembly references are outside their scope.
+The last matching rule wins. A leading `!` cancels exclusion, even if there
+was no earlier match. It never authorizes removal.
+
+- Use UTF-8 with an optional UTF-8 BOM and LF, CRLF or CR line endings.
+  Surrounding whitespace, blank lines and lines beginning with `#` after
+  trimming are ignored.
+- Patterns contain ASCII letters, digits, periods, underscores, hyphens,
+  `*` (zero or more characters) and `?` (one character). Stars span periods.
+  Consecutive stars behave like one star.
+- A bare `!`, repeated negation, inline comments, internal whitespace, paths,
+  escaping and character classes are invalid. Git path rules don't apply.
+
+Use a regular file of at most **64 KiB (65,536 bytes)** including the UTF-8
+BOM, comments and line endings. A symbolic link to a readable regular file
+is supported. A missing entry or empty file excludes nothing. A dangling
+link, unreadable file, invalid syntax, malformed UTF-8, oversized file or
+incomplete read invalidates the whole policy. Maintenance is blocked and
+analysis continues with a `DTA6001` diagnostic.
+
+Directories, pipes and devices are unsupported. DotnetTidy rejects directories,
+identified devices and non-seekable streams. Portable file APIs cannot identify
+every special file before opening it. Opening a Unix FIFO, for example, can
+block before cancellation or the byte limit can take effect. The size limit
+doesn't impose a timeout. Avoid changing the file during analysis. Metadata
+checks and reading are separate operations and cannot detect every concurrent
+replacement or same-size edit.
+
+Exclusions preserve the original classification, including evidence and
+modification constraints. They are separate from the classifier's `Ignored`
+state. The default report omits excluded `PossiblyUnused` and `SafeToRemove`
+findings and marks visible excluded `Unknown` entries. Classification totals
+still include excluded declarations. The supplementary excluded count counts
+each reported declaration once across its frameworks and runtimes. Use
+`--verbose` to see the winning rule, source path and line alongside the
+original reasons and contexts.
+
+The Alpha makes no changes. [Removal policies](https://github.com/OrestPokotylenko/dotnet-tidy/issues/69)
+must independently establish authoritative analysis and `SafeToRemove`.
+[Change planning](https://github.com/OrestPokotylenko/dotnet-tidy/issues/70)
+must verify a valid policy, no exclusion, existing modification constraints
+and safety across all affected declarations, transitive packages and contexts.
+This includes indirect loss of protected transitive packages and changes to
+shared Central Package Management (CPM) declarations.
+
 ## Check mode and exit codes
 
-Check mode fails for confirmed `SafeToRemove` results, not for
-`PossiblyUnused` warnings. Incomplete analysis never produces a misleading
-successful check.
+Only non-excluded `SafeToRemove` findings under a valid policy trigger a check
+finding. `PossiblyUnused` warnings alone never fail a check.
 
 Exit-code precedence is cancellation, argument/target rejection, fatal error,
-incomplete analysis, check finding, then success.
+incomplete analysis, invalid exclusion configuration, check finding, then success.
 
 | Code | Meaning |
 | ---: | --- |
 | 0 | Analysis completed; no confirmed removable dependency failed the check. |
-| 1 | Invalid arguments, invalid or ambiguous target, or unavailable mode. |
-| 2 | `--check` found at least one `SafeToRemove` declaration. |
+| 1 | Invalid arguments, invalid or ambiguous target, unavailable mode or invalid `.tidyignore` with otherwise complete analysis. |
+| 2 | `--check` found at least one non-excluded `SafeToRemove` declaration under a valid policy. |
 | 3 | At least one requested project was unsupported, missing, failed or incompletely analyzed. Successful project results are still reported. |
 | 4 | Fatal SDK initialization or unexpected execution failure. |
 | 130 | Analysis was canceled. |
 
-Because the Alpha policy has no safe-removal rule, a complete check currently
+Because the Alpha policy has no safe-removal rule, a complete check with a valid policy currently
 passes even when it reports `PossiblyUnused` warnings.
 
 ## Analysis scope and limitations

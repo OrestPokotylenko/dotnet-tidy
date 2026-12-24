@@ -1,6 +1,7 @@
 using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Classification;
 using DotnetTidy.Core.Domain.Dependencies;
+using DotnetTidy.Core.Domain.Exclusions;
 using Spectre.Console;
 
 namespace DotnetTidy.Cli.Reporting;
@@ -63,9 +64,15 @@ internal static class AnalysisReporter
                     $"[{color}]{label}[/]");
                 if (!verbose)
                 {
-                    WriteFindings(console, project, workingDirectory, unicode);
+                    WriteFindings(console, project, result.Exclusions, workingDirectory, unicode);
                 }
             }
+        }
+
+        foreach (AnalysisDiagnostic diagnostic in result.Diagnostics)
+        {
+            string message = $"{diagnostic.Id} {diagnostic.Location}: {diagnostic.Message}";
+            console.MarkupLine($"[red]{Markup.Escape(EscapeRuntimeControls(message))}[/]");
         }
 
         WriteDiagnostics(console, result.Projects, names, verbose, missingAssetsProjects > 0);
@@ -160,6 +167,7 @@ internal static class AnalysisReporter
     private static void WriteFindings(
         IAnsiConsole console,
         ProjectAnalysisResult project,
+        DependencyExclusionResult exclusions,
         string workingDirectory,
         bool unicode)
     {
@@ -174,12 +182,19 @@ internal static class AnalysisReporter
             .ThenBy(declaration => declaration.Id, StringComparer.OrdinalIgnoreCase)];
         foreach (DependencyDeclarationClassification declaration in findings)
         {
+            if (declaration.Classification != DependencyClassification.Unknown &&
+                !exclusions.AllowsConsideration(declaration))
+            {
+                continue;
+            }
+
+            string annotation = exclusions.Match(declaration)?.IsExclusion == true ? " (excluded)" : "";
             (string symbol, string color, string label) = ClassificationStyle(
                 declaration.Classification, unicode);
             string versions = FormatVersions(declaration);
             string name = FormatDependencyForDisplay(declaration, workingDirectory);
             WriteIndented(console, 6, $"[{color}]{symbol} {label}[/] {Markup.Escape(name)}" +
-                (versions.Length == 0 ? "" : $" [grey]{Markup.Escape(versions)}[/]"));
+                (versions.Length == 0 ? "" : $" [grey]{Markup.Escape(versions)}[/]") + annotation);
             if (declaration.Classification == DependencyClassification.PossiblyUnused)
             {
                 DependencyClassificationReason? reason = declaration.Reasons.FirstOrDefault(item =>
@@ -417,18 +432,29 @@ internal static class AnalysisReporter
         }
         if (summary.SafeToRemove > 0)
         {
-            WriteCount(console, "Safe to remove", summary.SafeToRemove, "red");
+            string label = summary.SafeToRemove == summary.ActionableSafeToRemove
+                ? "Safe to remove"
+                : "Safe to remove (classification only)";
+            WriteCount(console, label, summary.SafeToRemove, "red");
+        }
+        if (summary.Excluded > 0)
+        {
+            WriteCount(console, "Excluded from maintenance", summary.Excluded, "grey");
         }
         console.WriteLine();
         if (result.Completion != AnalysisCompletion.Complete)
         {
             console.MarkupLine($"[yellow]! Analysis incomplete[/] [grey]{separator} {summary.CompleteProjects}/{result.Projects.Count} projects complete[/]");
         }
-        else if (summary.SafeToRemove > 0)
+        else if (!result.Exclusions.IsValid)
+        {
+            console.MarkupLine("[red]Invalid maintenance configuration. Maintenance disabled.[/]");
+        }
+        else if (summary.ActionableSafeToRemove > 0)
         {
             console.MarkupLine($"[red]x Confirmed removable dependencies found[/] [grey]{separator} {summary.CompleteProjects}/{result.Projects.Count} projects complete[/]");
         }
-        else if (summary.PossiblyUnused > 0)
+        else if (summary.VisiblePossiblyUnused > 0)
         {
             console.MarkupLine($"[yellow]! Possibly unused (not confirmed removable)[/] [grey]{separator} {summary.CompleteProjects}/{result.Projects.Count} projects complete[/]");
         }
@@ -497,6 +523,13 @@ internal static class AnalysisReporter
                 string versions = declaration.Identity.Type == DependencyType.Package ? FormatVersions(declaration) : "";
                 WriteIndented(console, 4, $"[{color}]{symbol} {label}[/] {Markup.Escape(name)}" +
                     (versions.Length == 0 ? "" : $" [grey]{Markup.Escape(versions)}[/]"));
+                if (result.Exclusions.Match(declaration) is { } rule)
+                {
+                    string state = rule.IsExclusion ? "excluded" : "explicitly included";
+                    string source = FormatPathForDisplay(result.Exclusions.SourcePath!, workingDirectory);
+                    string detail = $"Maintenance: {state} by {rule.Pattern} ({source}:{rule.Line})";
+                    WriteIndented(console, 6, Markup.Escape(EscapeRuntimeControls(detail)));
+                }
                 WriteReasons(console, declaration.Reasons, workingDirectory);
                 WriteContexts(console, declaration.Contexts);
                 if (declaration.Identity.SourceLine > 0)

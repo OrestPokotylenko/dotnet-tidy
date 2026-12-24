@@ -8,6 +8,7 @@ using DotnetTidy.Core.Domain.Dependencies;
 using DotnetTidy.Core.Domain.Discovery;
 using DotnetTidy.Core.Domain.Evaluation;
 using DotnetTidy.Core.Evaluation;
+using DotnetTidy.Core.Exclusions;
 using DotnetTidy.Core.IO;
 using Microsoft.Build.Exceptions;
 using NuGet.ProjectModel;
@@ -25,6 +26,7 @@ internal static class DependencyAnalysisCoordinator
         ct.ThrowIfCancellationRequested();
 
         ResolvedTarget target = ResolveTarget(request);
+        TidyIgnorePolicy policy = await TidyIgnorePolicy.LoadAsync(target.Path, ct).ConfigureAwait(false);
         progress?.Invoke(new AnalysisProgress(
             AnalysisProgressStage.TargetResolved,
             ProjectPath: target.Path,
@@ -114,7 +116,10 @@ internal static class DependencyAnalysisCoordinator
             MSBuildInitializer.Instance,
             DependencyAnalysisResult.CalculateCompletion(orderedResults),
             orderedResults,
-            Diagnostics: []);
+            Diagnostics: policy.Error is { } error ? [error] : [])
+        {
+            Exclusions = policy.Evaluate(orderedResults, ct)
+        };
     }
 
     private static ResolvedTarget ResolveTarget(
