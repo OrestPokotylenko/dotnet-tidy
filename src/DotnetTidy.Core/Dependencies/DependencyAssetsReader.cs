@@ -45,7 +45,11 @@ internal static class DependencyAssetsReader
             Tools: GetPaths(targetLibrary.ToolsAssemblies),
 
             HasLibraryInventory: library is not null,
-            SyntheticRuntimeAssets: syntheticRuntimeAssets);
+            SyntheticRuntimeAssets: syntheticRuntimeAssets,
+            RestoredPackageFiles: library?.Files is { Count: > 0 } files &&
+                string.Equals(targetLibrary.Type, "package", StringComparison.OrdinalIgnoreCase)
+                ? [.. files]
+                : null);
     }
 
     private static string[] GetPaths(

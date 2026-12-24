@@ -150,6 +150,50 @@ public sealed class VerboseReportingTests
     }
 
     [Fact]
+    public async Task VerboseRendering_DisplaysInventoryLiterallyAndKeepsPhysicalPathsRelative()
+    {
+        using TidyCommandTestContext invocation = new();
+        string physical = Path.Combine(invocation.WorkingDirectory, "physical.dll");
+        string rooted = Path.Combine(invocation.WorkingDirectory, "logical.dat");
+        var result = invocation.WithDeclaration(declaration => declaration with
+        {
+            Reasons =
+            [
+                new(DependencyClassificationReasonCode.AdditionalPackageFiles,
+                    DependencyClassificationReasonKind.Blocking, "Additional files.",
+                    [new("Example file", "tools/[red]value[/].dat")]),
+                new(DependencyClassificationReasonCode.UnsupportedPackageFilePath,
+                    DependencyClassificationReasonKind.Blocking, "Unsupported path.",
+                    [
+                        new("Example entry", rooted),
+                        new("Example entry", "/bad\0file"),
+                        new("Example entry", "C:/bad\nfile"),
+                        new("Example entry", @"\\host\share\file"),
+                        new("Example entry", "../file"),
+                        new("Example entry", "\u001b[31m\u2028"),
+                        new("Example entry", "<empty or whitespace-only entry>")
+                    ]),
+                new(DependencyClassificationReasonCode.CompileTimeAssemblyUsed,
+                    DependencyClassificationReasonKind.Supporting, "Physical reference.", [new("Assembly", physical)])
+            ]
+        });
+        var command = await invocation.InvokeAsync(result, "--verbose");
+        Assert.Equal(0, command.ExitCode);
+        Assert.Contains("tools/[red]value[/].dat", command.Output);
+        Assert.Contains(rooted, command.Output);
+        Assert.Contains(@"/bad\u0000file", command.Output);
+        Assert.Contains(@"C:/bad\u000Afile", command.Output);
+        Assert.Contains(@"\\host\share\file", command.Output);
+        Assert.Contains("../file", command.Output);
+        Assert.Contains(@"\u001B[31m\u2028", command.Output);
+        Assert.Contains("<empty or whitespace-only entry>", command.Output);
+        Assert.DoesNotContain('\0', command.Output);
+        Assert.DoesNotContain('\u001b', command.Output);
+        Assert.Contains("physical.dll", command.Output);
+        Assert.DoesNotContain(physical, command.Output);
+    }
+
+    [Fact]
     public async Task VerboseRendering_GroupsLocalizedAnalyzerAssetsWithinEachReason()
     {
         using TidyCommandTestContext invocation = new();

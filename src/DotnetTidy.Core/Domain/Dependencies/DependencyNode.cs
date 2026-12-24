@@ -7,4 +7,6 @@ internal sealed record DependencyNode(
     bool IsDirectDependency,
     string? PackagePath,
     string? ProjectPath,
-    DependencyAssets Assets);
+    DependencyAssets Assets,
+    // Only dependencies recorded on this restore target. Null means unexamined.
+    IReadOnlyList<string>? OmittedDependencyIds = null);

@@ -190,6 +190,7 @@ internal static class DependencyContextClassifier
             IsModificationAllowed(projectPath, declaration, reasons);
 
         AddAssetReasons(node.Assets, reasons);
+        AddRestoreEvidence(node, reasons);
 
         if (ignored)
         {

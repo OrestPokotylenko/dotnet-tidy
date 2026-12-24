@@ -1,15 +1,58 @@
+using DotnetTidy.Core.Classification;
 using DotnetTidy.Core.Dependencies;
+using DotnetTidy.Core.Domain.Analysis;
+using DotnetTidy.Core.Domain.Classification;
 using DotnetTidy.Core.Domain.Dependencies;
 using DotnetTidy.Core.Tests.Evaluation;
 using NuGet.Packaging.Core;
 using NuGet.ProjectModel;
 using NuGet.Versioning;
+using static DotnetTidy.Core.Tests.Classification.ClassificationTestData;
 
 namespace DotnetTidy.Core.Tests.Dependencies;
 
 [Collection(MSBuildEvaluationCollectionDefinition.Name)]
 public sealed class DependencyGraphBuilderTests
 {
+    [Theory]
+    [InlineData("foo,Foo", "Foo")]
+    [InlineData("zoo,foo,ABC,Foo,abc,Zoo,foo", "ABC,Foo,Zoo")]
+    public void Build_OmittedIdentifiersHaveStableSpellingAndPreserveReachability(string input, string expected)
+    {
+        string[] ids = input.Split(',');
+        foreach (string[] order in new[] { ids, ids.Reverse().ToArray() })
+        {
+            var restored = DependencyTestData.CreateGraphLockFile(DependencyTestData.CreateProjectPath());
+            var direct = Assert.Single(Assert.Single(restored.Targets).Libraries, l => l.Name == DependencyTestData.DirectPackage);
+            foreach (string id in order)
+            {
+                direct.Dependencies.Add(new PackageDependency(id, VersionRange.Parse("1.0.0")));
+            }
+
+            var graph = Assert.Single(DependencyGraphBuilder.Build(restored));
+            var node = graph.Nodes[DependencyTestData.DirectPackage];
+            Assert.True(node.IsDirectDependency);
+            Assert.Equal(expected.Split(','), node.OmittedDependencyIds);
+            Assert.Equal(DependencyTestData.TransitivePackage, Assert.Single(graph.Edges).TargetId);
+            Assert.True(DependencyGraphIndex.TryCreate(graph, out var index, out string? error,
+                TestContext.Current.CancellationToken), error);
+            Assert.Equal(node.Id, index!.GetExclusiveDirectRoot(DependencyTestData.TransitivePackage));
+
+            var evaluation = CreateEvaluation([CreatePackageReference(node.Id)], graph.TargetFramework)
+                with
+            {
+                RuntimeIdentifier = graph.RuntimeIdentifier
+            };
+            var result = Classify([evaluation], [graph],
+                [CreateFrameworkUsage(evaluation, [CreateUsage(node, DependencyUsageStatus.NotUsed)])]);
+            var declaration = Assert.Single(result.Declarations);
+            Assert.Equal(DependencyClassification.PossiblyUnused, declaration.Classification);
+            var reason = Assert.Single(declaration.Reasons, item =>
+                item.Code == DependencyClassificationReasonCode.DependencyOmittedFromTarget);
+            Assert.Equal(expected.Split(','), reason.Evidence.Select(item => item.Value));
+        }
+    }
+
     [Fact]
     public void Build_WithValidLockFile_BuildsNodesEdgesAndDirectness()
     {

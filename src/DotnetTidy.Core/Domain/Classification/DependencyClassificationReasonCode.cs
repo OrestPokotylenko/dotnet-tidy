@@ -40,5 +40,9 @@ internal enum DependencyClassificationReasonCode
     OuterBuildImportObserved,
     OuterBuildImportUnresolved,
     RuntimeLoadRequestMatched,
-    TransitiveRuntimeLoadRequestMatched
+    TransitiveRuntimeLoadRequestMatched,
+    RestoredPackageFilesUnavailable,
+    AdditionalPackageFiles,
+    DependencyOmittedFromTarget,
+    UnsupportedPackageFilePath
 }

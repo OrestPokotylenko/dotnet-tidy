@@ -70,6 +70,7 @@ public sealed class DependencySafetyClassificationTests
 
         DependencyGraph graph = Assert.Single(DependencyGraphBuilder.Build(lockFile));
         Assert.DoesNotContain(graph.Edges, edge => edge.TargetId == ChildId);
+        Assert.Equal([ChildId], graph.Nodes[ParentId].OmittedDependencyIds);
         Assert.True(DependencyGraphIndex.TryCreate(graph, out DependencyGraphIndex? index,
             out string? error, TestContext.Current.CancellationToken), error);
         Assert.Equal("DotnetTidy.Classification.Project",
@@ -77,6 +78,9 @@ public sealed class DependencySafetyClassificationTests
 
         ProjectDependencyClassificationAnalysis result = await AnalyzeAsync(
             consumer, TestContext.Current.CancellationToken);
+        var omitted = Assert.Single(Assert.Single(result.Contexts, item => item.Id == ParentId).Reasons,
+            reason => reason.Code == DependencyClassificationReasonCode.DependencyOmittedFromTarget);
+        Assert.Equal(ChildId, Assert.Single(omitted.Evidence).Value);
         Assert.Equal(DependencyClassification.Used,
             Assert.Single(result.Declarations).Classification);
         Assert.DoesNotContain(result.Declarations, declaration =>
