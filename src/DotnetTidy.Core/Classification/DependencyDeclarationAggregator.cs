@@ -270,6 +270,88 @@ internal static class DependencyDeclarationAggregator
         }
     }
 
+    public static ProjectDependencyClassificationAnalysis Scope(
+        ProjectDependencyClassificationAnalysis analysis, ProjectMapping mapping)
+    {
+        ContextDependencyClassification Bind(ContextDependencyClassification item) =>
+            item with
+            {
+                Context = item.Context with
+                {
+                    SolutionSelection = mapping.Selection
+                },
+                Reasons = [.. item.Reasons.Select(ScopeReason)]
+            };
+
+        DependencyClassificationReason ScopeReason(DependencyClassificationReason reason) =>
+            reason.Code switch
+            {
+                DependencyClassificationReasonCode.OuterBuildImportObserved or
+                DependencyClassificationReasonCode.OuterBuildImportUnresolved => reason with
+                {
+                    Origin = mapping
+                },
+                DependencyClassificationReasonCode.NoCompileTimeAssemblyUsed => reason with
+                {
+                    Message = "No compile-time assembly usage was observed in the analyzed compilation."
+                },
+                _ => reason
+            };
+
+        return analysis with
+        {
+            Contexts = [.. analysis.Contexts.Select(Bind)],
+            Declarations = [.. analysis.Declarations.Select(declaration => declaration with
+            {
+                Contexts = [.. declaration.Contexts.Select(Bind)],
+                Reasons = [.. declaration.Reasons.Select(ScopeReason)]
+            })]
+        };
+    }
+
+    internal static ProjectDependencyClassificationAnalysis Combine(
+        string path,
+        IEnumerable<ProjectDependencyClassificationAnalysis> analyses,
+        IEnumerable<EvaluationContextIdentity> verified,
+        CancellationToken ct)
+    {
+        var inputs = analyses.ToArray();
+        var evaluations = verified.Distinct().ToArray();
+        List<DependencyDeclarationClassification> declarations = [];
+        foreach (var group in inputs.SelectMany(item => item.Declarations).GroupBy(item => item.Identity))
+        {
+            ct.ThrowIfCancellationRequested();
+            var first = group.First();
+            var contexts = group.SelectMany(item => item.Contexts).ToList();
+            var present = contexts.Select(item => item.Context).ToHashSet();
+            // Only successfully verified evaluations can establish absence.
+            foreach (var context in evaluations.Where(item => !present.Contains(item)))
+            {
+                contexts.Add(new(context, first.Id, null, group.Key.Type, true, group.Key,
+                    DependencyPresence.Absent, null, false,
+                    [Create(DependencyClassificationReasonCode.DeclarationNotPresentInContext,
+                        DependencyClassificationReasonKind.Informational,
+                        "The declaration is not present in this evaluated context.")]));
+            }
+
+            declarations.Add(first with
+            {
+                Classification = CombineClassifications([.. group.Select(item => item.Classification)]),
+                Contexts = [.. contexts.OrderBy(item => item.Context.Configuration, StringComparer.Ordinal)
+                    .ThenBy(item => item.Context.Platform, StringComparer.Ordinal)
+                    .ThenBy(item => item.Context.TargetFramework, StringComparer.Ordinal)
+                    .ThenBy(item => item.Context.RuntimeIdentifier, StringComparer.Ordinal)],
+                IsModificationAllowed = group.All(item => item.IsModificationAllowed),
+                Reasons = [.. group.SelectMany(item => item.Reasons).Distinct().OrderBy(item => item.Code)]
+            });
+        }
+
+        return new(path, [.. inputs.SelectMany(item => item.Contexts)], declarations)
+        {
+            Diagnostics = [.. inputs.SelectMany(item => item.Diagnostics)]
+        };
+    }
+
     private static DependencyClassification AggregateClassification(
         IReadOnlyList<ContextDependencyClassification> contexts)
     {
@@ -277,6 +359,11 @@ internal static class DependencyDeclarationAggregator
             .Where(result => result.Presence == DependencyPresence.Present)
             .Select(result => result.Classification!.Value)];
 
+        return CombineClassifications(classifications);
+    }
+
+    private static DependencyClassification CombineClassifications(DependencyClassification[] classifications)
+    {
         if (classifications.Length == 0)
         {
             return DependencyClassification.Unknown;

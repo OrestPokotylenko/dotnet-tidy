@@ -7,7 +7,8 @@ internal sealed record TidyOptions(
     bool Diff,
     string? Project,
     string? Solution,
-    bool Verbose)
+    bool Verbose,
+    string[]? Contexts = null)
 {
     public ExecutionMode Mode => Check
         ? ExecutionMode.Check

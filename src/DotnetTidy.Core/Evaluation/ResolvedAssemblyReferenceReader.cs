@@ -133,10 +133,11 @@ internal static class ResolvedAssemblyReferenceReader
         return [.. conflicts.Distinct().OrderBy(item => item.Path, StringComparer.Ordinal)];
     }
 
-    private static async Task<BuildResult> ExecuteResolveReferencesAsync(
+    internal static async Task<BuildResult> ExecuteResolveReferencesAsync(
         string projectPath,
         EvaluatedTargetFramework evaluation,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool compilerArguments = false)
     {
         Dictionary<string, string?> globalProperties = new()
         {
@@ -149,6 +150,23 @@ internal static class ResolvedAssemblyReferenceReader
             ["SkipCompilerExecution"] = "true"
         };
 
+        if (compilerArguments)
+        {
+            globalProperties.Remove("DesignTimeBuild");
+            globalProperties.Remove("BuildingInsideVisualStudio");
+            globalProperties["ProvideCommandLineArgs"] = "true";
+            // Request arguments even when an existing output would skip CoreCompile.
+            globalProperties["NonExistentFile"] = Path.Combine(evaluation.Inputs!.IntermediateDirectory, Path.GetRandomFileName());
+        }
+
+        if (evaluation.Inputs?.SolutionProperties is { } solution)
+        {
+            foreach (var pair in solution)
+            {
+                globalProperties.Add(pair.Key, pair.Value);
+            }
+        }
+
         if (evaluation.RuntimeIdentifier is not null)
         {
             globalProperties["RuntimeIdentifier"] =
@@ -160,7 +178,7 @@ internal static class ResolvedAssemblyReferenceReader
             Path.GetFullPath(projectPath),
             globalProperties,
             toolsVersion: null,
-            targetsToBuild: ["ResolveReferences"],
+            targetsToBuild: compilerArguments ? ["Compile"] : ["ResolveReferences"],
             hostServices: null,
             BuildRequestDataFlags.ProvideProjectStateAfterBuild);
         var manager = new BuildManager("DotnetTidy reference resolution");

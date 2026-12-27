@@ -33,8 +33,9 @@ internal static class DependencyAnalysisCoordinator
             CompletedProjects: 0,
             TotalProjects: 0));
 
+        BuildContext[] requests = request.Contexts?.Distinct().ToArray() ?? [];
         IReadOnlyList<SolutionProjectEntry> entries =
-            await GetProjectEntriesAsync(target, ct).ConfigureAwait(false);
+            await GetProjectEntriesAsync(target, requests, ct).ConfigureAwait(false);
 
         if (entries.Count == 0)
         {
@@ -83,6 +84,19 @@ internal static class DependencyAnalysisCoordinator
         int completedProjects = results.Count;
         int totalProjects = results.Count + analyzableEntries.Count;
 
+        var mappings = target.Type == TargetType.Solution
+            ? requests.ToDictionary(pair => pair, pair => (IReadOnlyDictionary<string, ProjectMapping>)entries
+                .GroupBy(item => item.Path, PathUtilities.Comparer)
+                .ToDictionary(group => group.Key, group => group.Count() == 1
+                    ? group.First().Mappings.Single(item => item.Requested == pair)
+                    : ProjectMapping.Missing(group.Key, pair, "Ambiguous project mapping."), PathUtilities.Comparer))
+            : null;
+
+        if (mappings is { Count: > 0 } && analyzableEntries.Count > 0)
+        {
+            SolutionProperties.Resolve(target.Path, mappings, ct);
+        }
+
         foreach (SolutionProjectEntry entry in analyzableEntries)
         {
             ct.ThrowIfCancellationRequested();
@@ -92,12 +106,10 @@ internal static class DependencyAnalysisCoordinator
                 completedProjects,
                 totalProjects));
 
-            ProjectAnalysisResult result = await AnalyzeProjectAsync(
-                entry.Path,
-                progress,
-                completedProjects,
-                totalProjects,
-                ct).ConfigureAwait(false);
+            ProjectAnalysisResult result = requests.Length == 0
+                ? await AnalyzeProjectAsync(entry.Path, progress, completedProjects, totalProjects, ct).ConfigureAwait(false)
+                : await AnalyzeContextsAsync(entry.Path, requests, mappings, progress, completedProjects, totalProjects, ct)
+                    .ConfigureAwait(false);
 
             results.Add(result);
             completedProjects++;
@@ -106,6 +118,24 @@ internal static class DependencyAnalysisCoordinator
                 entry.Path,
                 completedProjects,
                 totalProjects));
+        }
+
+        if (requests.Length > 0)
+        {
+            for (int i = 0; i < results.Count; i++)
+            {
+                var result = results[i];
+                if (result.Outcomes.Count == 0)
+                {
+                    results[i] = result with
+                    {
+                        Outcomes = [.. requests.Select(pair => new ContextOutcome(
+                            mappings?[pair][result.ProjectPath] ?? ProjectMapping.Standalone(result.ProjectPath, pair),
+                            result.IsSupported ? ContextStatus.Missing : ContextStatus.Unsupported,
+                            result.Diagnostics[0].Message))]
+                    };
+                }
+            }
         }
 
         ProjectAnalysisResult[] orderedResults = [.. results
@@ -118,6 +148,7 @@ internal static class DependencyAnalysisCoordinator
             orderedResults,
             Diagnostics: policy.Error is { } error ? [error] : [])
         {
+            Requests = requests,
             Exclusions = policy.Evaluate(orderedResults, ct)
         };
     }
@@ -147,6 +178,7 @@ internal static class DependencyAnalysisCoordinator
     private static async Task<IReadOnlyList<SolutionProjectEntry>>
         GetProjectEntriesAsync(
         ResolvedTarget target,
+        BuildContext[] requests,
         CancellationToken ct)
     {
         if (target.Type == TargetType.Project)
@@ -158,7 +190,7 @@ internal static class DependencyAnalysisCoordinator
         {
             return await SolutionReader.ReadProjectEntriesAsync(
                 target.Path,
-                ct).ConfigureAwait(false);
+                requests, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -175,20 +207,111 @@ internal static class DependencyAnalysisCoordinator
         }
     }
 
-    private static async Task<ProjectAnalysisResult> AnalyzeProjectAsync(
-        string projectPath,
+    private static async Task<ProjectAnalysisResult> AnalyzeContextsAsync(
+        string path,
+        BuildContext[] requests,
+        Dictionary<BuildContext, IReadOnlyDictionary<string, ProjectMapping>>? mappings,
         Action<AnalysisProgress>? progress,
         int completedProjects,
         int totalProjects,
         CancellationToken ct)
     {
+        List<ProjectAnalysisResult> results = [];
+        List<ContextOutcome> outcomes = [];
+        foreach (var request in requests)
+        {
+            ct.ThrowIfCancellationRequested();
+            var solution = mappings?[request];
+            var mapping = solution?[path] ?? ProjectMapping.Standalone(path, request);
+            if (mapping.Effective is null || mapping.Build is null)
+            {
+                outcomes.Add(new(mapping, ContextStatus.Missing, mapping.Problem));
+                continue;
+            }
+            if (!mapping.Build.Value)
+            {
+                outcomes.Add(new(mapping, ContextStatus.Excluded, "Excluded from the solution build."));
+                continue;
+            }
+
+            if (mapping.Selection is { } selection &&
+                outcomes.FirstOrDefault(item => item.Mapping.Selection == selection) is { } equivalent)
+            {
+                outcomes.Add(equivalent.ForAlias(mapping));
+                continue;
+            }
+
+            var verifier = new ContextVerifier(mapping, solution);
+            try
+            {
+                var result = await AnalyzeProjectAsync(path, progress, completedProjects, totalProjects, ct,
+                    mapping, verifier).ConfigureAwait(false);
+                bool complete = result.Completion == AnalysisCompletion.Complete;
+                var outcome = complete
+                    ? ContextOutcome.Satisfied(mapping, verifier.Evidence ?? throw new InvalidDataException("Missing structural evidence."))
+                    : new ContextOutcome(mapping, ContextStatus.Failed, result.Diagnostics.Count > 0 ? result.Diagnostics[0].Message : "Analysis incomplete.")
+                    {
+                        Evaluations = verifier.Evaluations
+                    };
+                results.Add(result with
+                {
+                    Classification = complete && result.Classification is { } analysis
+                        ? DependencyDeclarationAggregator.Scope(analysis, mapping) : null
+                });
+                outcomes.Add(outcome);
+            }
+            catch (Exception exception) when (IsExpectedProjectException(exception))
+            {
+                var status = exception switch
+                {
+                    NotSupportedException => ContextStatus.Unsupported,
+                    FileNotFoundException or DirectoryNotFoundException => ContextStatus.Missing,
+                    _ => ContextStatus.Failed
+                };
+                string reason = status == ContextStatus.Missing
+                    ? $"{exception.Message} Prepare matching restore artifacts for {mapping.Effective}."
+                    : exception.Message;
+                outcomes.Add(new(mapping, status, reason)
+                {
+                    Evaluations = verifier.Evaluations
+                });
+            }
+        }
+
+        var verified = outcomes.Where(item => item.Status == ContextStatus.Satisfied)
+            .SelectMany(item => item.Evaluations);
+        var classification = DependencyDeclarationAggregator.Combine(path,
+            results.Select(item => item.Classification).OfType<ProjectDependencyClassificationAnalysis>(),
+            verified, ct);
+        var completion = outcomes.Any(item => item.Status == ContextStatus.Failed)
+            ? AnalysisCompletion.Incomplete
+            : results.Count > 0 ? DependencyAnalysisResult.CalculateCompletion(results)
+            : outcomes.All(item => item.Status == ContextStatus.Excluded)
+                ? AnalysisCompletion.Complete : AnalysisCompletion.Incomplete;
+        return new ProjectAnalysisResult(path, true, completion, classification,
+            OrderDiagnostics([.. results.SelectMany(item => item.Diagnostics)]))
+        {
+            Outcomes = outcomes
+        };
+    }
+
+    private static async Task<ProjectAnalysisResult> AnalyzeProjectAsync(
+        string projectPath,
+        Action<AnalysisProgress>? progress,
+        int completedProjects,
+        int totalProjects,
+        CancellationToken ct,
+        ProjectMapping? mapping = null,
+        ContextVerifier? verifier = null)
+    {
         EvaluatedProject project;
 
         try
         {
-            project = ProjectEvaluator.Evaluate(projectPath);
+            project = verifier is null ? ProjectEvaluator.Evaluate(projectPath, mapping?.Effective, ct) : verifier.Prepare(() => progress?.Invoke(new AnalysisProgress(
+                AnalysisProgressStage.ArtifactsCaptured, projectPath, completedProjects, totalProjects)), ct);
         }
-        catch (Exception exception) when (IsExpectedProjectException(exception))
+        catch (Exception exception) when (verifier is null && IsExpectedProjectException(exception))
         {
             return CreateUnavailableProject(
                 projectPath,
@@ -206,10 +329,14 @@ internal static class DependencyAnalysisCoordinator
         IReadOnlyList<DependencyGraph> graphs = ReadDependencyGraphs(
             project,
             coordinatorDiagnostics,
-            ct);
+            verifier, ct);
 
         if (graphs.Count == 0)
         {
+            if (verifier is not null)
+            {
+                throw new InvalidDataException(coordinatorDiagnostics[0].Message);
+            }
             foreach (EvaluatedTargetFramework framework in project.TargetFrameworks)
             {
                 if (File.Exists(framework.AssetsFilePath))
@@ -229,6 +356,11 @@ internal static class DependencyAnalysisCoordinator
                 OrderDiagnostics(coordinatorDiagnostics));
         }
 
+        if (verifier is not null)
+        {
+            await verifier.PrepareCompilationsAsync(project, ct).ConfigureAwait(false);
+        }
+
         progress?.Invoke(new AnalysisProgress(
             AnalysisProgressStage.AssetsValidated,
             projectPath,
@@ -236,8 +368,13 @@ internal static class DependencyAnalysisCoordinator
             totalProjects));
 
         ProjectUsageAnalysis assemblyUsage =
-            await AssemblyUsageAnalyzer.AnalyzeAsync(project, ct)
+            await AssemblyUsageAnalyzer.AnalyzeAsync(project, verifier, ct)
                 .ConfigureAwait(false);
+        if (verifier is not null)
+        {
+            progress?.Invoke(new AnalysisProgress(AnalysisProgressStage.WorkspaceLoaded, projectPath, completedProjects, totalProjects));
+            verifier.CheckStable(ct);
+        }
         List<ReferenceResolutionAnalysis> references = [];
 
         foreach (EvaluatedTargetFramework framework in project.TargetFrameworks)
@@ -249,6 +386,7 @@ internal static class DependencyAnalysisCoordinator
                 ct).ConfigureAwait(false));
         }
 
+        verifier?.VerifyReferences(references);
         ProjectDependencyUsageAnalysis usage = DependencyUsageAnalyzer.Analyze(
             project,
             graphs,
@@ -290,6 +428,15 @@ internal static class DependencyAnalysisCoordinator
                         usage.Frameworks.All(framework =>
                             framework.Status == AnalysisStatus.Success);
 
+        if (complete && mapping is not null)
+        {
+            verifier?.Complete(project, mapping, ct);
+        }
+        else
+        {
+            verifier?.CheckStable(ct);
+        }
+
         return new ProjectAnalysisResult(
             project.Path,
             IsSupported: true,
@@ -303,7 +450,7 @@ internal static class DependencyAnalysisCoordinator
     private static IReadOnlyList<DependencyGraph> ReadDependencyGraphs(
         EvaluatedProject project,
         List<AnalysisDiagnostic> diagnostics,
-        CancellationToken ct)
+        ContextVerifier? verifier, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         string[] assetsFiles = [.. project.TargetFrameworks
@@ -321,6 +468,10 @@ internal static class DependencyAnalysisCoordinator
 
         try
         {
+            if (verifier is not null)
+            {
+                return verifier.ReadRoot(project, assetsFiles[0], ct);
+            }
             LockFile lockFile = AssetsFileReader.Read(assetsFiles[0]);
             AssetsFileValidator.Validate(lockFile, project);
             return DependencyGraphBuilder.Build(lockFile);
@@ -393,6 +544,7 @@ internal static class DependencyAnalysisCoordinator
             IOException or
             UnauthorizedAccessException or
             InvalidDataException or
+            System.Xml.XmlException or
             InvalidProjectFileException or
             NotSupportedException or
             InvalidOperationException;

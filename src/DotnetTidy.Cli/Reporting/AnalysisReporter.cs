@@ -76,7 +76,8 @@ internal static class AnalysisReporter
         }
 
         WriteDiagnostics(console, result.Projects, names, verbose, missingAssetsProjects > 0);
-        WriteSummary(console, result, unicode);
+        var structuralCoverage = result.StructuralCoverage;
+        WriteSummary(console, result, structuralCoverage, unicode);
 
         if (verbose)
         {
@@ -88,7 +89,42 @@ internal static class AnalysisReporter
             console.MarkupLine("[grey]Run with --verbose for details.[/]");
         }
 
-        console.MarkupLine("[grey]Scope: default configuration/platform, declared TFM/RID contexts.[/]");
+        if (result.Requests.Count > 0)
+        {
+            console.MarkupLine($"Scope: requested contexts {Markup.Escape(string.Join(", ", result.Requests))}");
+            foreach (var project in result.Projects)
+            {
+                foreach (var outcome in project.Outcomes)
+                {
+                    var mapping = outcome.Mapping;
+                    string line = $"{names[project.ProjectPath]} {mapping.Requested} -> {mapping.Effective?.ToString() ?? "unmapped"}: {outcome.Status}";
+                    if (outcome.Reason is not null)
+                    {
+                        line += $" ({outcome.Reason})";
+                    }
+                    WriteIndented(console, 2, Markup.Escape(EscapeRuntimeControls(line)));
+                    if (verbose)
+                    {
+                        foreach (var context in outcome.Evaluations)
+                        {
+                            WriteIndented(console, 4, Markup.Escape($"{context.TargetFramework} / {context.RuntimeIdentifier ?? "no RID"}"));
+                        }
+                    }
+                }
+            }
+            console.MarkupLine($"Structural coverage: {structuralCoverage} (requested contexts only)");
+            console.MarkupLine("Analysis is observational. Independent compiler authority is unavailable.");
+            console.MarkupLine($"Removal coverage: {result.Coverage}");
+            console.MarkupLine("Removal is not authorized, even for declarations that permit edits.");
+        }
+        else if (result.Target.Type == DotnetTidy.Core.Domain.Discovery.TargetType.Solution)
+        {
+            console.MarkupLine("[grey]Scope: project-local defaults. Solution build configuration not verified.[/]");
+        }
+        else
+        {
+            console.MarkupLine("[grey]Scope: default configuration/platform, declared TFM/RID contexts.[/]");
+        }
         console.MarkupLine("[grey]No dependency files modified.[/]");
     }
 
@@ -417,7 +453,8 @@ internal static class AnalysisReporter
         string Message,
         string? Location);
 
-    private static void WriteSummary(IAnsiConsole console, DependencyAnalysisResult result, bool unicode)
+    private static void WriteSummary(IAnsiConsole console, DependencyAnalysisResult result,
+        RemovalCoverage structuralCoverage, bool unicode)
     {
         AnalysisSummary summary = AnalysisSummary.Create(result);
         string separator = unicode ? "·" : "-";
@@ -450,13 +487,18 @@ internal static class AnalysisReporter
         {
             console.MarkupLine("[red]Invalid maintenance configuration. Maintenance disabled.[/]");
         }
+        else if (structuralCoverage == RemovalCoverage.Incomplete)
+        {
+            console.MarkupLine($"[yellow]! Analysis incomplete[/] [grey]{separator} requested contexts could not all be verified[/]");
+        }
         else if (summary.ActionableSafeToRemove > 0)
         {
             console.MarkupLine($"[red]x Confirmed removable dependencies found[/] [grey]{separator} {summary.CompleteProjects}/{result.Projects.Count} projects complete[/]");
         }
         else if (summary.VisiblePossiblyUnused > 0)
         {
-            console.MarkupLine($"[yellow]! Possibly unused (not confirmed removable)[/] [grey]{separator} {summary.CompleteProjects}/{result.Projects.Count} projects complete[/]");
+            string status = structuralCoverage == RemovalCoverage.Complete ? "Analysis complete. " : "";
+            console.MarkupLine($"[yellow]! {status}Possibly unused (not confirmed removable)[/] [grey]{separator} {summary.CompleteProjects}/{result.Projects.Count} projects complete[/]");
         }
         else
         {
@@ -594,6 +636,11 @@ internal static class AnalysisReporter
                 DependencyClassificationReasonCode.TransitiveRuntimeLoadRequestMatched
                 ? EscapeRuntimeControls(reason.Message) : reason.Message;
             WriteIndented(console, 8, $"[grey]{reason.Code} ({reason.Kind}):[/] {Markup.Escape(message)}");
+            foreach (var origin in group.Select(item => item.Origin).OfType<ProjectMapping>().Distinct()
+                         .OrderBy(item => item.Requested.ToString(), StringComparer.Ordinal))
+            {
+                WriteIndented(console, 10, Markup.Escape($"Outer build {origin.Requested} -> {origin.Effective}"));
+            }
             foreach (IGrouping<string, DependencyClassificationEvidence> evidenceGroup in group
                          .SelectMany(item => item.Evidence)
                          .GroupBy(evidence => evidence.Kind, StringComparer.Ordinal)
@@ -716,7 +763,8 @@ internal static class AnalysisReporter
 
     private static string FormatContext(ContextDependencyClassification context)
     {
-        return $"{context.Context.TargetFramework} / {context.Context.Configuration} / " +
+        string selection = context.Context.SolutionSelection is { } pair ? $"Solution {pair} / " : "";
+        return $"{selection}{context.Context.TargetFramework} / {context.Context.Configuration} / " +
             $"{context.Context.Platform} / {context.Context.RuntimeIdentifier ?? "no RID"}: " +
             $"{context.Classification?.ToString() ?? "absent"}";
     }
