@@ -7,4 +7,7 @@ internal sealed record ProjectAnalysisResult(
     bool IsSupported,
     AnalysisCompletion Completion,
     ProjectDependencyClassificationAnalysis? Classification,
-    IReadOnlyList<AnalysisDiagnostic> Diagnostics);
+    IReadOnlyList<AnalysisDiagnostic> Diagnostics)
+{
+    public IReadOnlyList<ContextOutcome> Outcomes { get; init; } = [];
+}

@@ -1,3 +1,5 @@
+using System.CommandLine;
+using DotnetTidy.Cli.Commands;
 using DotnetTidy.Cli.Tests.Infrastructure;
 using DotnetTidy.Core.Discovery;
 using DotnetTidy.Core.Domain.Analysis;
@@ -9,6 +11,71 @@ namespace DotnetTidy.Cli.Tests.Commands;
 
 public sealed class TidyCommandTests
 {
+    [Theory]
+    [InlineData("")]
+    [InlineData("Debug")]
+    [InlineData("Debug| ")]
+    [InlineData("|x64")]
+    [InlineData("A|B|C")]
+    public async Task InvalidContextIsRejected(string value)
+    {
+        using TidyCommandTestContext invocation = new();
+        var result = await invocation.InvokeAsync((_, _, _) => throw new InvalidOperationException(), false, "--context", value);
+        Assert.Equal(1, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("--context", "Debug|AnyCPU", "--context")]
+    [InlineData("--context", "--context", "Debug|AnyCPU")]
+    [InlineData("--context", "Debug|AnyCPU", "--context", "--diff")]
+    [InlineData("--context", "Debug|AnyCPU", "--context", "")]
+    [InlineData("--context", "Debug|AnyCPU", "--context", "  ")]
+    public async Task EachContextRequiresItsOwnPair(params string[] args)
+    {
+        using TidyCommandTestContext invocation = new();
+        var result = await invocation.InvokeAsync((_, _, _) => throw new InvalidOperationException(), false, args);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("--context", result.Error);
+    }
+
+    [Fact]
+    public async Task ExplicitContextsPreserveCustomNamesAndRequireCoverage()
+    {
+        using TidyCommandTestContext invocation = new();
+        var analysis = invocation.CreateResult(AnalysisCompletion.Complete, DependencyClassification.PossiblyUnused);
+        Assert.Equal(RemovalCoverage.Unknown, analysis.Coverage);
+        var result = await invocation.InvokeAsync((request, _, _) =>
+        {
+            Assert.Equal([new BuildContext("Production", "arm64"), new BuildContext("Debug", "Any CPU")], request.Contexts);
+            return Task.FromResult(analysis with { Requests = request.Contexts! });
+        }, false, "--check", "--context", "Production|arm64", "--context", "Debug|Any CPU", "--context", "Production|arm64");
+        Assert.Equal(3, result.ExitCode);
+        Assert.Contains("Analysis incomplete", result.Output);
+        Assert.DoesNotContain("Analysis complete", result.Output);
+        Assert.Contains("Structural coverage: Incomplete", result.Output);
+        Assert.Contains("Removal coverage: Incomplete", result.Output);
+    }
+
+    [Fact]
+    public async Task CancellationDuringExplicitCheckTakesPrecedence()
+    {
+        using TidyCommandTestContext invocation = new();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        using var error = new StringWriter();
+        var command = TidyCommand.Create(async (_, _, ct) =>
+        {
+            await cancellation.CancelAsync();
+            ct.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("Cancellation did not reach analysis.");
+        }, invocation.WorkingDirectory, false);
+
+        int exit = await command.Parse(["--check", "--context", "Debug|AnyCPU"])
+            .InvokeAsync(new InvocationConfiguration { Error = error }, cancellation.Token);
+
+        Assert.Equal(130, exit);
+        Assert.Contains("Analysis canceled.", error.ToString());
+    }
+
     [Fact]
     public async Task InvokeAsync_WithCheckAndPossiblyUnused_ReturnsSuccessWithWarning()
     {

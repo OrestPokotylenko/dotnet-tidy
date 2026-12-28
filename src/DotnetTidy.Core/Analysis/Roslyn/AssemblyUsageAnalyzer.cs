@@ -11,9 +11,14 @@ namespace DotnetTidy.Core.Analysis.Roslyn;
 
 internal static class AssemblyUsageAnalyzer
 {
+    public static Task<ProjectUsageAnalysis> AnalyzeAsync(
+        EvaluatedProject evaluatedProject,
+        CancellationToken ct = default) => AnalyzeAsync(evaluatedProject, null, ct);
+
     public static async Task<ProjectUsageAnalysis> AnalyzeAsync(
         EvaluatedProject evaluatedProject,
-        CancellationToken ct = default)
+        ContextVerifier? verifier,
+        CancellationToken ct)
     {
         MSBuildInitializer.EnsureInitialized();
 
@@ -27,6 +32,7 @@ internal static class AssemblyUsageAnalyzer
             frameworks[i] = await AnalyzeFrameworkAsync(
                 evaluatedProject.Path,
                 evaluatedProject.TargetFrameworks[i],
+                verifier,
                 ct).ConfigureAwait(false);
         }
 
@@ -38,6 +44,7 @@ internal static class AssemblyUsageAnalyzer
     private static async Task<FrameworkUsageAnalysis> AnalyzeFrameworkAsync(
         string projectPath,
         EvaluatedTargetFramework framework,
+        ContextVerifier? verifier,
         CancellationToken ct)
     {
         IReadOnlyList<AnalysisDiagnostic> assetsDiagnostics =
@@ -155,6 +162,11 @@ internal static class AssemblyUsageAnalyzer
                 compilation,
                 [.. assetsDiagnostics, .. failures.Distinct().OrderBy(item => item.Message, StringComparer.Ordinal)],
                 ct).ConfigureAwait(false);
+            if (verifier is not null)
+            {
+                await verifier.CheckCompilationAsync(loadedProject, compilation, framework, loadResult.GetDiagnostics(), ct)
+                    .ConfigureAwait(false);
+            }
             return result with { SourceGeneratorPaths = generators };
         }
         catch (OperationCanceledException)

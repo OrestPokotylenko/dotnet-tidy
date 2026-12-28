@@ -6,7 +6,9 @@ namespace DotnetTidy.Core.Dependencies;
 
 internal static class AssetsFileReader
 {
-    public static LockFile Read(string assetsFilePath)
+    public static LockFile Read(string assetsFilePath) => Read(assetsFilePath, false, out _);
+
+    public static LockFile Read(string assetsFilePath, bool fingerprint, out string digest)
     {
         string fullPath = Path.GetFullPath(assetsFilePath);
 
@@ -18,6 +20,7 @@ internal static class AssetsFileReader
         }
 
         byte[] snapshot = File.ReadAllBytes(fullPath);
+        digest = fingerprint ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(snapshot)) : string.Empty;
         using MemoryStream stream = new(snapshot, writable: false);
         LockFile lockFile = new LockFileFormat().Read(stream, fullPath);
 

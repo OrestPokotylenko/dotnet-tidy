@@ -1,3 +1,4 @@
+using DotnetTidy.Core.Domain.Analysis;
 using DotnetTidy.Core.Domain.Evaluation;
 using DotnetTidy.Core.IO;
 using Microsoft.Build.Evaluation;
@@ -6,7 +7,10 @@ namespace DotnetTidy.Core.Evaluation;
 
 internal static class ProjectEvaluator
 {
-    public static EvaluatedProject Evaluate(string projectPath)
+    public static EvaluatedProject Evaluate(string projectPath) => Evaluate(projectPath, null, CancellationToken.None);
+
+    public static EvaluatedProject Evaluate(string projectPath, BuildContext? context, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? solutionProperties = null)
     {
         string fullPath = Path.GetFullPath(projectPath);
 
@@ -18,13 +22,26 @@ internal static class ProjectEvaluator
 
         using ProjectCollection collection = new();
 
-        Project outerProject = collection.LoadProject(fullPath);
+        Dictionary<string, string> properties = solutionProperties is null ? [] : new(solutionProperties);
+        if (context is not null)
+        {
+            properties["Configuration"] = context.Configuration;
+            properties["Platform"] = context.Platform;
+        }
+
+        Project outerProject = collection.LoadProject(fullPath, properties, null);
+        if (context is not null && (outerProject.GetPropertyValue("Configuration") != context.Configuration ||
+            outerProject.GetPropertyValue("Platform") != context.Platform))
+        {
+            throw new NotSupportedException("The outer build changed the requested configuration or platform.");
+        }
         string[] frameworks = GetTargetFrameworks(outerProject);
         List<EvaluatedTargetFramework> evaluatedFrameworks = [];
 
         foreach (string framework in frameworks)
         {
-            Dictionary<string, string> frameworkProperties = new()
+            ct.ThrowIfCancellationRequested();
+            Dictionary<string, string> frameworkProperties = new(properties)
             {
                 ["TargetFramework"] = framework
             };
@@ -39,15 +56,16 @@ internal static class ProjectEvaluator
 
             if (!string.IsNullOrWhiteSpace(runtimeIdentifier))
             {
-                evaluatedFrameworks.Add(EvaluateFramework(frameworkProject));
+                evaluatedFrameworks.Add(EvaluateFramework(frameworkProject, context is not null, solutionProperties));
                 continue;
             }
 
-            evaluatedFrameworks.Add(EvaluateFramework(frameworkProject));
+            evaluatedFrameworks.Add(EvaluateFramework(frameworkProject, context is not null, solutionProperties));
 
             foreach (string declaredRuntimeIdentifier in GetRuntimeIdentifiers(
                          frameworkProject))
             {
+                ct.ThrowIfCancellationRequested();
                 Dictionary<string, string> runtimeProperties = new(
                     frameworkProperties)
                 {
@@ -59,13 +77,21 @@ internal static class ProjectEvaluator
                     runtimeProperties,
                     toolsVersion: null);
 
-                evaluatedFrameworks.Add(EvaluateFramework(runtimeProject));
+                evaluatedFrameworks.Add(EvaluateFramework(runtimeProject, context is not null, solutionProperties));
             }
         }
 
         EvaluatedOuterBuild? outerBuild = IsTrue(outerProject.GetPropertyValue("IsCrossTargetingBuild"))
             ? new(GetPackageReferences(outerProject), GetImports(outerProject))
             : null;
+        if (context is not null && outerBuild is not null)
+        {
+            string assets = outerProject.GetPropertyValue("ProjectAssetsFile");
+            if (evaluatedFrameworks.Any(item => !PathUtilities.Comparer.Equals(item.AssetsFilePath, assets)))
+            {
+                throw new NotSupportedException("Outer and inner restore snapshots differ.");
+            }
+        }
         return new EvaluatedProject(fullPath, evaluatedFrameworks, outerBuild);
     }
 
@@ -92,7 +118,8 @@ internal static class ProjectEvaluator
             $"No target framework found in '{project.FullPath}'.");
     }
 
-    private static EvaluatedTargetFramework EvaluateFramework(Project project)
+    private static EvaluatedTargetFramework EvaluateFramework(Project project, bool verify,
+        IReadOnlyDictionary<string, string>? solutionProperties)
     {
         return new EvaluatedTargetFramework(
             TargetFramework: project.GetPropertyValue("TargetFramework"),
@@ -110,10 +137,16 @@ internal static class ProjectEvaluator
             CentralPackageVersionOverrideEnabled: !string.Equals(
                 project.GetPropertyValue("CentralPackageVersionOverrideEnabled"), "false", StringComparison.OrdinalIgnoreCase),
             PackageReferences: GetPackageReferences(project),
-            ProjectReferences: GetProjectReferences(project),
+            ProjectReferences: GetProjectReferences(project, verify),
             AssemblyReferences: GetAssemblyReferences(project),
             CentralPackageVersions: GetCentralPackageVersions(project),
-            ImportedFiles: GetImports(project));
+            ImportedFiles: GetImports(project))
+        {
+            Inputs = verify ? new CompilationInputs(
+                [.. project.GetItems("Compile").Select(item => item.GetMetadataValue("FullPath"))],
+                Path.GetFullPath(project.GetPropertyValue("IntermediateOutputPath"), project.DirectoryPath),
+                Path.GetFullPath(project.GetPropertyValue("MSBuildProjectExtensionsPath"), project.DirectoryPath), solutionProperties) : null
+        };
     }
 
     private static string[] GetImports(Project project)
@@ -158,7 +191,7 @@ internal static class ProjectEvaluator
                 DeclarationLocation: GetDeclarationLocation(item)))];
     }
 
-    private static ProjectReference[] GetProjectReferences(Project project)
+    private static ProjectReference[] GetProjectReferences(Project project, bool verify)
     {
         return [.. project.GetItems("ProjectReference")
         .Select(item => new ProjectReference(
@@ -171,8 +204,17 @@ internal static class ProjectEvaluator
             IncludeAssets: GetOptionalMetadata(item, "IncludeAssets"),
             ExcludeAssets: GetOptionalMetadata(item, "ExcludeAssets"),
             PrivateAssets: GetOptionalMetadata(item, "PrivateAssets"),
-            DeclarationLocation: GetDeclarationLocation(item)))];
+            DeclarationLocation: GetDeclarationLocation(item),
+            ContextMetadata: verify ? _contextPropertyNames.FirstOrDefault(name =>
+                !string.IsNullOrEmpty(item.GetMetadataValue(name))) : null))];
     }
+
+    private static readonly string[] _contextPropertyNames =
+    [
+        "AdditionalProperties", "SetConfiguration", "SetPlatform", "SetTargetFramework",
+        "GlobalPropertiesToRemove", "UndefineProperties", "Properties", "SkipGetTargetFrameworkProperties",
+        "AdditionalPropertiesFromProject", "Targets", "Aliases", "EmbedInteropTypes"
+    ];
 
     private static AssemblyReference[] GetAssemblyReferences(
         Project project)

@@ -24,17 +24,18 @@ internal static class ClassificationTestProjects
         string id,
         string? asset = null,
         string? child = null,
-        IReadOnlyDictionary<string, byte[]>? files = null)
+        IReadOnlyDictionary<string, byte[]>? files = null,
+        string version = PackageVersion)
     {
         using ZipArchive package = ZipFile.Open(
-            Path.Combine(workspace.FeedPath, $"{id}.{PackageVersion}.nupkg"), ZipArchiveMode.Create);
+            Path.Combine(workspace.FeedPath, $"{id}.{version}.nupkg"), ZipArchiveMode.Create);
         string dependencies = child is null ? "" :
             $"<dependencies><dependency id=\"{child}\" version=\"{PackageVersion}\" /></dependencies>";
         using (StreamWriter writer = new(package.CreateEntry($"{id}.nuspec").Open()))
         {
             writer.Write($"""
                 <package><metadata>
-                  <id>{id}</id><version>{PackageVersion}</version><authors>Fixture</authors>
+                  <id>{id}</id><version>{version}</version><authors>Fixture</authors>
                   <description>Tooling fixture</description>{dependencies}
                 </metadata></package>
                 """);

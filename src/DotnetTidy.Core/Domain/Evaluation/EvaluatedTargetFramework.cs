@@ -14,4 +14,16 @@ internal sealed record EvaluatedTargetFramework(
     IReadOnlyList<AssemblyReference> AssemblyReferences,
     IReadOnlyList<CentralPackageVersion> CentralPackageVersions,
     IReadOnlyList<string>? ImportedFiles = null,
-    string? TargetPath = null);
+    string? TargetPath = null)
+{
+    public CompilationInputs? Inputs
+    {
+        get; init;
+    }
+}
+
+internal sealed record CompilationInputs(
+    IReadOnlyList<string> Sources,
+    string IntermediateDirectory,
+    string ExtensionsDirectory,
+    IReadOnlyDictionary<string, string>? SolutionProperties);

@@ -11,8 +11,10 @@ internal enum AnalysisProgressStage
     TargetResolved,
     SolutionRead,
     ProjectStarted,
+    ArtifactsCaptured,
     ProjectEvaluated,
     AssetsValidated,
+    WorkspaceLoaded,
     UsageAnalyzed,
     ProjectCompleted
 }

@@ -7,4 +7,5 @@ internal record ProjectReference(
     string? IncludeAssets,
     string? ExcludeAssets,
     string? PrivateAssets,
-    DependencyDeclarationLocation? DeclarationLocation = null);
+    DependencyDeclarationLocation? DeclarationLocation = null,
+    string? ContextMetadata = null);

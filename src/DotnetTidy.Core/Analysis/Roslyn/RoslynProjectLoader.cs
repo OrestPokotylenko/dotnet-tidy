@@ -28,6 +28,14 @@ internal static class RoslynProjectLoader
                 ["EmitAssetsLogMessages"] = "false"
             };
 
+            if (framework.Inputs?.SolutionProperties is { } solution)
+            {
+                foreach (var pair in solution)
+                {
+                    globalProperties.Add(pair.Key, pair.Value);
+                }
+            }
+
             if (framework.RuntimeIdentifier is not null)
             {
                 globalProperties["RuntimeIdentifier"] =

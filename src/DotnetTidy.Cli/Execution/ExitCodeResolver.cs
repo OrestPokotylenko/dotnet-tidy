@@ -21,6 +21,12 @@ internal static class ExitCodeResolver
             return ExitCodes.InvalidUsageOrTarget;
         }
 
+        // Explicit analysis succeeds on structural coverage. Removal requires separate evidence.
+        if (result.StructuralCoverage == RemovalCoverage.Incomplete)
+        {
+            return ExitCodes.IncompleteAnalysis;
+        }
+
         AnalysisSummary summary = AnalysisSummary.Create(result);
 
         return mode == ExecutionMode.Check && summary.ActionableSafeToRemove > 0

@@ -47,6 +47,13 @@ public sealed class TidyCommand
             Description = "Path to the target solution."
         };
 
+        var contextOption = new Option<string[]>("--context")
+        {
+            Description = "Analyze a configuration|platform pair. Repeat for additional pairs.",
+            Arity = ArgumentArity.OneOrMore,
+            AllowMultipleArgumentsPerToken = false
+        };
+
         var verboseOption = new Option<bool>("--verbose", "-v")
         {
             Description = "Enable detailed output."
@@ -59,11 +66,19 @@ public sealed class TidyCommand
             diffOption,
             projectOption,
             solutionOption,
+            contextOption,
             verboseOption
         };
 
         command.Validators.Add(result =>
         {
+            if (result.GetResult(contextOption) is { } contexts &&
+                (contexts.IdentifierTokenCount != contexts.Tokens.Count ||
+                 contexts.Tokens.Any(token => BuildContext.Parse(token.Value) is null)))
+            {
+                result.AddError("--context requires one non-empty configuration|platform pair.");
+            }
+
             if (result.GetValue(checkOption) &&
                 result.GetValue(diffOption))
             {
@@ -86,7 +101,8 @@ public sealed class TidyCommand
                 parseResult.GetValue(diffOption),
                 parseResult.GetValue(projectOption),
                 parseResult.GetValue(solutionOption),
-                parseResult.GetValue(verboseOption));
+                parseResult.GetValue(verboseOption),
+                parseResult.GetValue(contextOption));
 
             return await ExecuteAsync(
                 options,
@@ -121,7 +137,8 @@ public sealed class TidyCommand
         var request = new DependencyAnalysisRequest(
             workingDirectory,
             options.Project,
-            options.Solution);
+            options.Solution,
+            options.Contexts?.Select(BuildContext.Parse).OfType<BuildContext>().Distinct().ToArray());
         try
         {
             IAnsiConsole console = AnalysisReporter.CreateConsole(output, showProgress);

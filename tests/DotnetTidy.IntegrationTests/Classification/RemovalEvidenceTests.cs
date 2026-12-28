@@ -19,7 +19,7 @@ public sealed class RemovalEvidenceTests
 {
     private const string CompilePath = "ref/net10.0/Probe.dll";
 
-    private static byte[] CompileReferenceAssembly()
+    internal static byte[] CompileReferenceAssembly()
     {
         var compilation = CSharpCompilation.Create("Probe",
             [CSharpSyntaxTree.ParseText("namespace Probe; public sealed class Marker { }")],
