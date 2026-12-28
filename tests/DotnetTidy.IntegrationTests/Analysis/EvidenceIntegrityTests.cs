@@ -244,7 +244,7 @@ public sealed class EvidenceIntegrityTests
         string[] command = [typeof(TidyCommand).Assembly.Location, "--project", app.ProjectPath, "--verbose"];
         var observed = await DotnetCommand.RunAsync(workspace.RootPath,
             [.. command, "--context", "Debug|AnyCPU"], workspace.EnvironmentVariables, ct);
-        Assert.Equal(0, observed.ExitCode);
+        observed.EnsureSuccess();
         string report = string.Join(' ', observed.StandardOutput.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         Assert.Contains("Analysis complete", report);
         Assert.Contains("PossiblyUnused", report);
@@ -289,7 +289,7 @@ public sealed class EvidenceIntegrityTests
             [typeof(TidyCommand).Assembly.Location, "--project", app.ProjectPath, "--check",
                 "--context", "Debug|AnyCPU", "--verbose"], workspace.EnvironmentVariables, ct);
 
-        Assert.Equal(0, result.ExitCode);
+        result.EnsureSuccess();
         Assert.Contains("CompileTimeAssemblyUsed", result.StandardOutput);
         Assert.Contains("Structural coverage: Complete", result.StandardOutput);
         Assert.Contains("Independent compiler authority is unavailable", result.StandardOutput);

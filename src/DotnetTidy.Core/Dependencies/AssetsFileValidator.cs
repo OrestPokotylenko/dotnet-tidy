@@ -41,7 +41,7 @@ internal class AssetsFileValidator
             comparison))
         {
             throw new InvalidDataException(
-                "Assets file belongs to a different project.");
+                $"Assets file belongs to a different project. Restored '{restoredPath}', evaluated '{project.Path}'.");
         }
     }
 

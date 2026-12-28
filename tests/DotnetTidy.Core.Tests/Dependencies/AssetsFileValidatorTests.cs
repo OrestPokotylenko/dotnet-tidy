@@ -35,7 +35,7 @@ public sealed class AssetsFileValidatorTests
             () => AssetsFileValidator.Validate(scenario.LockFile, project));
 
         Assert.Equal(
-            "Assets file belongs to a different project.",
+            $"Assets file belongs to a different project. Restored '{scenario.Project.Path}', evaluated '{project.Path}'.",
             exception.Message);
     }
 

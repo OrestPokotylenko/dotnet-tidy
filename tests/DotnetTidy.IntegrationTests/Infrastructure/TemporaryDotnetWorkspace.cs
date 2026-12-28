@@ -65,7 +65,7 @@ internal sealed class TemporaryDotnetWorkspace : IDisposable
                 ["NUGET_HTTP_CACHE_PATH"] = HttpCachePath,
                 ["NUGET_PACKAGES"] = PackageCachePath
             };
-            if (SdkTempPath.Root != Path.GetTempPath())
+            if (SdkTempPath.RequiresTempOverride)
             {
                 environment["TEMP"] = environment["TMP"] = environment["TMPDIR"] = RootPath;
             }
